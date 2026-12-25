@@ -1,0 +1,10 @@
+{
+  "name": "silhouette-wars",
+  "version": "0.1.0",
+  "description": "Silhouette Wars - WEGO Pentomino Tactics Greybox Prototype (SHAPE UP)",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.mjs"
+  }
+}

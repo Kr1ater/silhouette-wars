@@ -1,0 +1,1055 @@
+/**
+ * engine.js — Pure deterministic WEGO core engine for Hexagonal Silhouette Wars.
+ * Regular hexagon arena of radius R = 4 (61 hexes, rows r = -4..+4, pointy-top axial coords q, r).
+ * Zero DOM / browser / IO dependencies.
+ * Every transition is pure: resolveTurn(state, moveA, moveB) -> { nextState, events }
+ */
+
+import {
+  SHAPE_CLASSES,
+  HEX_DIRS,
+  hexKey,
+  hexDistance,
+  classifyPentahex,
+  compareClasses,
+  isHexConnected,
+  ALL_FIXED_PENTAHEXES,
+} from './classifier.js';
+
+export const BOARD_RADIUS = 4;
+
+// Precompute all 61 hexes of the R = 4 regular hexagon and O(1) coordinate <-> index lookup
+const HEX_LIST = [];
+const KEY_TO_INDEX = new Map();
+
+for (let r = -BOARD_RADIUS; r <= BOARD_RADIUS; r++) {
+  const qMin = Math.max(-BOARD_RADIUS, -r - BOARD_RADIUS);
+  const qMax = Math.min(BOARD_RADIUS, -r + BOARD_RADIUS);
+  for (let q = qMin; q <= qMax; q++) {
+    const idx = HEX_LIST.length;
+    const coord = Object.freeze({ q, r, s: -q - r, idx });
+    HEX_LIST.push(coord);
+    KEY_TO_INDEX.set(hexKey(q, r), idx);
+  }
+}
+
+export const BOARD_HEXES = Object.freeze(HEX_LIST);
+export const BOARD_CELL_COUNT = HEX_LIST.length; // 61
+
+// 100% symmetric Home Bases (exact horizontal center X = -1, 0, +1 on top r=-4 and bottom r=+4)
+export const HOME_BASES = Object.freeze({
+  A: Object.freeze([
+    { q: -3, r: 4 },
+    { q: -2, r: 4 },
+    { q: -1, r: 4 },
+  ]),
+  B: Object.freeze([
+    { q: 1, r: -4 },
+    { q: 2, r: -4 },
+    { q: 3, r: -4 },
+  ]),
+});
+
+// 100% symmetric Control Points on midline r = 0 (EVERY point is at exact hex distance 4 from both Home Bases!)
+export const CONTROL_POINTS = Object.freeze([
+  { q: 0, r: 0, type: 'CROWN', vp: 2, label: '★+2' },
+  { q: -3, r: 0, type: 'BEACON', vp: 1, label: '◆+1' },
+  { q: 3, r: 0, type: 'BEACON', vp: 1, label: '◆+1' },
+]);
+
+export const DEFAULT_CONFIG = Object.freeze({
+  turnTimerSec: 12,
+  vpToWin: 12,
+  maxTurns: 10,
+  suddenDeathTurn: 11,
+  enableSupplyCutoff: true,
+  enableClassPassives: true,
+  fortifyBlocksNonSpear: true,
+  homeBaseBastion: true,
+});
+
+export function inBounds(q, r) {
+  return KEY_TO_INDEX.has(hexKey(q, r));
+}
+
+export function hexIndex(q, r) {
+  const idx = KEY_TO_INDEX.get(hexKey(q, r));
+  return idx === undefined ? -1 : idx;
+}
+
+export function getCell(cells, q, r) {
+  const idx = hexIndex(q, r);
+  return idx === -1 ? null : cells[idx];
+}
+
+export function getOpponent(player) {
+  return player === 'A' ? 'B' : 'A';
+}
+
+export function getControlPoint(q, r) {
+  for (const cp of CONTROL_POINTS) {
+    if (cp.q === q && cp.r === r) return cp;
+  }
+  return null;
+}
+
+export function getHomeBaseOwner(q, r) {
+  if (r === 4 && q >= -3 && q <= -1) return 'A';
+  if (r === -4 && q >= 1 && q <= 3) return 'B';
+  return null;
+}
+
+/**
+ * Horizontal visual coordinate xPos = q + r / 2 (symmetric around 0).
+ */
+export function hexVisualX(q, r) {
+  return q + r * 0.5;
+}
+
+/**
+ * Forward progress metric (100% symmetric between A and B).
+ * A starts at r = +4 -> advances toward r = -4 (forward = 4 - r, range 0..8).
+ * B starts at r = -4 -> advances toward r = +4 (forward = 4 + r, range 0..8).
+ */
+export function forwardProgress(player, r) {
+  return player === 'A' ? BOARD_RADIUS - r : BOARD_RADIUS + r;
+}
+
+/**
+ * 180°-symmetric horizontal tie-breaker: (q, r) for A corresponds identically to (-q, -r) for B.
+ */
+export function symmetricHorizontalOrder(player, q, r) {
+  const vx = hexVisualX(q, r);
+  return player === 'A' ? vx : -vx;
+}
+
+/**
+ * Deterministic mulberry32 PRNG.
+ */
+export function createRng(seed = 1337) {
+  let a = seed >>> 0;
+  return function rng() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Create fresh initial game state on the 61-hex board.
+ */
+export function createInitialState(configOverrides = {}) {
+  const config = { ...DEFAULT_CONFIG, ...configOverrides };
+  const cells = BOARD_HEXES.map(({ q, r, idx }) => {
+    const home = getHomeBaseOwner(q, r);
+    return {
+      q,
+      r,
+      idx,
+      owner: home, // 'A' | 'B' | null
+      fortified: false,
+      bastion: Boolean(home && config.homeBaseBastion),
+      crater: false,
+      isolatedTurns: 0,
+    };
+  });
+
+  return {
+    turn: 1,
+    phase: 'PLANNING', // 'PLANNING' | 'FINISHED'
+    config,
+    cells, // flat 61-element array indexed by BOARD_HEXES / hexIndex(q, r)
+    vp: { A: 0, B: 0 },
+    lastMove: { A: null, B: null }, // { cells: [{q,r}], shapeClass, shapeName }
+    history: [],
+    winner: null,
+    winReason: null,
+  };
+}
+
+export function cloneCells(cells) {
+  return cells.map((c) => ({ ...c }));
+}
+
+export function cloneState(state) {
+  return {
+    turn: state.turn,
+    phase: state.phase,
+    config: { ...state.config },
+    cells: cloneCells(state.cells),
+    vp: { A: state.vp.A, B: state.vp.B },
+    lastMove: {
+      A: state.lastMove.A
+        ? { ...state.lastMove.A, cells: state.lastMove.A.cells.map((c) => ({ q: c.q, r: c.r })) }
+        : null,
+      B: state.lastMove.B
+        ? { ...state.lastMove.B, cells: state.lastMove.B.cells.map((c) => ({ q: c.q, r: c.r })) }
+        : null,
+    },
+    history: state.history.slice(),
+    winner: state.winner,
+    winReason: state.winReason,
+  };
+}
+
+export function countOwnedTiles(cells, player) {
+  let count = 0;
+  for (let i = 0; i < cells.length; i++) {
+    if (cells[i].owner === player) count++;
+  }
+  return count;
+}
+
+/**
+ * Checks whether at least one hex in `move` overlaps or shares a hex edge with territory owned by `player`.
+ */
+export function satisfiesAnchorRule(boardCells, player, move) {
+  let playerHasAny = false;
+  for (let i = 0; i < boardCells.length; i++) {
+    if (boardCells[i].owner === player) {
+      playerHasAny = true;
+      break;
+    }
+  }
+
+  for (const c of move) {
+    const cell = getCell(boardCells, c.q, c.r);
+    if (!cell) continue;
+    if (playerHasAny) {
+      if (cell.owner === player) return true;
+      for (const [dq, dr] of HEX_DIRS) {
+        const nb = getCell(boardCells, c.q + dq, c.r + dr);
+        if (nb && nb.owner === player) return true;
+      }
+    } else {
+      if (getHomeBaseOwner(c.q, c.r) === player) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strict validation of a 5-hex move for `player` on `state`.
+ */
+export function validateMove(state, player, move) {
+  if (!Array.isArray(move) || move.length !== 5) {
+    return { valid: false, reason: 'NEED_5_CELLS', message: 'Select exactly 5 hexes.' };
+  }
+  const seen = new Set();
+  for (const c of move) {
+    if (!c || !Number.isInteger(c.q) || !Number.isInteger(c.r) || !inBounds(c.q, c.r)) {
+      return { valid: false, reason: 'OUT_OF_BOUNDS', message: 'Hex out of bounds.' };
+    }
+    const k = hexKey(c.q, c.r);
+    if (seen.has(k)) {
+      return { valid: false, reason: 'DUPLICATE_CELL', message: 'Duplicate hex in selection.' };
+    }
+    seen.add(k);
+    if (getCell(state.cells, c.q, c.r).crater) {
+      return { valid: false, reason: 'ON_CRATER', message: 'Cannot place on a CRATER.' };
+    }
+  }
+  if (!isHexConnected(move)) {
+    return { valid: false, reason: 'NOT_CONNECTED', message: 'All 5 hexes must be connected.' };
+  }
+  if (!satisfiesAnchorRule(state.cells, player, move)) {
+    return {
+      valid: false,
+      reason: 'NOT_ANCHORED',
+      message: 'At least 1 hex must touch or overlap your territory.',
+    };
+  }
+  const cls = classifyPentahex(move);
+  return {
+    valid: true,
+    reason: null,
+    message: 'Valid hex silhouette.',
+    classification: cls,
+  };
+}
+
+/**
+ * Deterministic auto-completion when turn timer expires with < 5 hexes.
+ * Guarantees a valid 5-hex anchored connected pentahex so a match NEVER hangs.
+ */
+export function autoCompleteMove(state, player, partialCells = []) {
+  const board = state.cells;
+
+  const cleaned = [];
+  const seen = new Set();
+  for (const c of partialCells || []) {
+    if (!c || !Number.isInteger(c.q) || !Number.isInteger(c.r)) continue;
+    const cell = getCell(board, c.q, c.r);
+    if (!cell || cell.crater) continue;
+    const k = hexKey(c.q, c.r);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    cleaned.push({ q: c.q, r: c.r });
+  }
+
+  if (cleaned.length === 5 && validateMove(state, player, cleaned).valid) {
+    return cleaned;
+  }
+
+  // Pick largest / anchored connected component from partial selection
+  let seed = [];
+  if (cleaned.length > 0 && cleaned.length < 5) {
+    const map = new Map(cleaned.map((c) => [hexKey(c.q, c.r), c]));
+    const visited = new Set();
+    const components = [];
+    for (const c of cleaned) {
+      const k = hexKey(c.q, c.r);
+      if (visited.has(k)) continue;
+      const comp = [];
+      const q = [c];
+      visited.add(k);
+      while (q.length > 0) {
+        const cur = q.shift();
+        comp.push(cur);
+        for (const [dq, dr] of HEX_DIRS) {
+          const nk = hexKey(cur.q + dq, cur.r + dr);
+          if (map.has(nk) && !visited.has(nk)) {
+            visited.add(nk);
+            q.push(map.get(nk));
+          }
+        }
+      }
+      components.push(comp);
+    }
+    components.sort((a, b) => {
+      const aAnc = satisfiesAnchorRule(board, player, a) ? 1 : 0;
+      const bAnc = satisfiesAnchorRule(board, player, b) ? 1 : 0;
+      if (bAnc !== aAnc) return bAnc - aAnc;
+      return b.length - a.length;
+    });
+    seed = components[0].slice(0, 5);
+  }
+
+  const scoreHex = (q, r, needAnchor) => {
+    let s = 0;
+    const cell = getCell(board, q, r);
+    const anchored =
+      cell.owner === player ||
+      HEX_DIRS.some(([dq, dr]) => {
+        const nb = getCell(board, q + dq, r + dr);
+        return nb && nb.owner === player;
+      });
+    if (needAnchor && anchored) s += 100;
+    const cp = getControlPoint(q, r);
+    if (cp) s += cp.vp * 10;
+    if (cell.owner !== player) s += 4;
+    s += forwardProgress(player, r) * 1.4;
+    s -= Math.abs(hexVisualX(q, r)) * 0.45;
+    s -= symmetricHorizontalOrder(player, q, r) * 0.01;
+    return s;
+  };
+
+  if (seed.length === 0) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (const h of BOARD_HEXES) {
+      const cell = board[h.idx];
+      if (cell.crater) continue;
+      if (!satisfiesAnchorRule(board, player, [{ q: h.q, r: h.r }])) continue;
+      const sc = scoreHex(h.q, h.r, false);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = { q: h.q, r: h.r };
+      }
+    }
+    if (best) seed = [best];
+  }
+
+  if (seed.length > 0) {
+    const res = seed.map((c) => ({ q: c.q, r: c.r }));
+    const used = new Set(res.map((c) => hexKey(c.q, c.r)));
+    while (res.length < 5) {
+      const needAnchor = !satisfiesAnchorRule(board, player, res);
+      let best = null;
+      let bestScore = -Infinity;
+      const seenCand = new Set();
+      for (const c of res) {
+        for (const [dq, dr] of HEX_DIRS) {
+          const nq = c.q + dq;
+          const nr = c.r + dr;
+          const cell = getCell(board, nq, nr);
+          if (!cell || cell.crater) continue;
+          const nk = hexKey(nq, nr);
+          if (used.has(nk) || seenCand.has(nk)) continue;
+          seenCand.add(nk);
+          const sc = scoreHex(nq, nr, needAnchor);
+          if (sc > bestScore) {
+            bestScore = sc;
+            best = { q: nq, r: nr };
+          }
+        }
+      }
+      if (!best) break;
+      res.push(best);
+      used.add(hexKey(best.q, best.r));
+    }
+    if (res.length === 5 && validateMove(state, player, res).valid) {
+      return res;
+    }
+  }
+
+  // Exhaustive fallback across all 186 fixed pentahexes
+  for (const shape of ALL_FIXED_PENTAHEXES) {
+    for (const anchor of BOARD_HEXES) {
+      const placed = shape.cells.map((c) => ({ q: anchor.q + c.q, r: anchor.r + c.r }));
+      if (validateMove(state, player, placed).valid) return placed;
+    }
+  }
+
+  throw new Error(`No valid pentahex placement exists for player ${player}`);
+}
+
+/**
+ * Count adjacent hexes belonging to `player` on pre-turn board (0..6).
+ */
+export function countLocalSupport(boardCells, player, q, r) {
+  let count = 0;
+  for (const [dq, dr] of HEX_DIRS) {
+    const nb = getCell(boardCells, q + dq, r + dr);
+    if (nb && nb.owner === player) count++;
+  }
+  return count;
+}
+
+/**
+ * Determine SPEAR Pierce target hex from post-capture board.
+ * Picks an enemy hex (outside the spear itself) adjacent to the frontmost held hex(es) of the spear.
+ */
+export function findSpearPierceTarget(boardCells, player, moveCells) {
+  const opp = getOpponent(player);
+  const moveSet = new Set(moveCells.map((c) => hexKey(c.q, c.r)));
+  const ownedSpear = moveCells.filter((c) => getCell(boardCells, c.q, c.r)?.owner === player);
+  if (ownedSpear.length === 0) return null;
+
+  const ranked = ownedSpear.slice().sort((a, b) => {
+    const fpDiff = forwardProgress(player, b.r) - forwardProgress(player, a.r);
+    if (fpDiff !== 0) return fpDiff;
+    const distA = Math.abs(hexVisualX(a.q, a.r));
+    const distB = Math.abs(hexVisualX(b.q, b.r));
+    if (distA !== distB) return distA - distB;
+    return symmetricHorizontalOrder(player, a.q, a.r) - symmetricHorizontalOrder(player, b.q, b.r);
+  });
+
+  const maxFp = forwardProgress(player, ranked[0].r);
+  const frontTier = ranked.filter((c) => forwardProgress(player, c.r) === maxFp);
+
+  const candidates = [];
+  const seen = new Set();
+  for (const src of frontTier) {
+    for (const [dq, dr] of HEX_DIRS) {
+      const nq = src.q + dq;
+      const nr = src.r + dr;
+      const k = hexKey(nq, nr);
+      if (seen.has(k) || moveSet.has(k)) continue;
+      const nb = getCell(boardCells, nq, nr);
+      if (nb && nb.owner === opp && !nb.crater) {
+        seen.add(k);
+        candidates.push({ q: nq, r: nr, from: { q: src.q, r: src.r } });
+      }
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const aBase = getHomeBaseOwner(a.q, a.r) === opp ? 1 : 0;
+    const bBase = getHomeBaseOwner(b.q, b.r) === opp ? 1 : 0;
+    if (bBase !== aBase) return bBase - aBase;
+    const aCp = getControlPoint(a.q, a.r)?.vp || 0;
+    const bCp = getControlPoint(b.q, b.r)?.vp || 0;
+    if (bCp !== aCp) return bCp - aCp;
+    const fpDiff = forwardProgress(player, b.r) - forwardProgress(player, a.r);
+    if (fpDiff !== 0) return fpDiff;
+    return symmetricHorizontalOrder(player, a.q, a.r) - symmetricHorizontalOrder(player, b.q, b.r);
+  });
+
+  return candidates[0];
+}
+
+/**
+ * Determine PINCER Envelop targets on the 6-neighbor hex grid.
+ * Any neutral or unfortified enemy hex (non-crater) with:
+ *   - at least 4 of its 6 hex neighbors owned by `player`, AND
+ *   - at least 3 of those neighbors belonging to this turn's PINCER silhouette
+ * (captures C/Hook/S/Y pockets standalone, and U/Tripod pockets anchored along friendly territory!).
+ */
+export function findPincerEnvelopTargets(boardCells, player, moveCells) {
+  const moveOwnedSet = new Set();
+  for (const c of moveCells) {
+    const cell = getCell(boardCells, c.q, c.r);
+    if (cell && cell.owner === player) moveOwnedSet.add(hexKey(c.q, c.r));
+  }
+  if (moveOwnedSet.size < 3) return [];
+
+  const candidates = new Set();
+  for (const c of moveCells) {
+    if (!moveOwnedSet.has(hexKey(c.q, c.r))) continue;
+    for (const [dq, dr] of HEX_DIRS) {
+      const nq = c.q + dq;
+      const nr = c.r + dr;
+      if (inBounds(nq, nr)) candidates.add(hexKey(nq, nr));
+    }
+  }
+
+  const targets = [];
+  for (const k of candidates) {
+    const [qs, rs] = k.split(',');
+    const q = Number(qs);
+    const r = Number(rs);
+    const cell = getCell(boardCells, q, r);
+    if (!cell || cell.crater) continue;
+    if (cell.owner === player) continue;
+    if (cell.owner !== null && cell.fortified) continue;
+
+    let ownedNeighbors = 0;
+    let silhouetteNeighbors = 0;
+    for (const [dq, dr] of HEX_DIRS) {
+      const nb = getCell(boardCells, q + dq, r + dr);
+      if (nb && nb.owner === player) {
+        ownedNeighbors++;
+        if (moveOwnedSet.has(hexKey(nb.q, nb.r))) silhouetteNeighbors++;
+      }
+    }
+
+    if (ownedNeighbors >= 4 && silhouetteNeighbors >= 3) {
+      targets.push({ q, r });
+    }
+  }
+
+  return targets;
+}
+
+/**
+ * Preview which hexes would activate the class passive during the planning phase.
+ */
+export function getPassivePreview(state, player, moveCells, shapeClass) {
+  if (!state.config.enableClassPassives || !shapeClass || !moveCells || moveCells.length < 3) {
+    return { cells: [], summary: '' };
+  }
+  const opp = getOpponent(player);
+
+  if (shapeClass === SHAPE_CLASSES.SHIELD) {
+    return {
+      cells: moveCells.map((c) => ({ q: c.q, r: c.r, type: 'FORTIFY' })),
+      summary: `Fortify: ${moveCells.length} hexes armored next turn`,
+    };
+  }
+
+  if (shapeClass === SHAPE_CLASSES.SPEAR) {
+    const sim = cloneCells(state.cells);
+    let enemyHits = 0;
+    for (const c of moveCells) {
+      const cell = getCell(sim, c.q, c.r);
+      if (!cell) continue;
+      if (cell.owner === opp) enemyHits++;
+      if (state.config.homeBaseBastion && getHomeBaseOwner(c.q, c.r) === opp && cell.owner === opp && cell.bastion) {
+        cell.bastion = false;
+        cell.fortified = false;
+      } else {
+        cell.owner = player;
+        cell.fortified = false;
+      }
+    }
+    const target = findSpearPierceTarget(sim, player, moveCells);
+    if (target) {
+      const readyText =
+        enemyHits >= 2
+          ? `Pierce READY (${enemyHits} hits) → (${target.q},${target.r})`
+          : `Pierce on clash win → (${target.q},${target.r})`;
+      return {
+        cells: [{ q: target.q, r: target.r, type: 'PIERCE' }],
+        summary: readyText,
+      };
+    }
+    return {
+      cells: [],
+      summary: enemyHits >= 2 ? 'Pierce active (no enemy at spear tip)' : 'Pierce: win clash or hit ≥2 enemy hexes',
+    };
+  }
+
+  if (shapeClass === SHAPE_CLASSES.PINCER) {
+    const sim = cloneCells(state.cells);
+    for (const c of moveCells) {
+      const cell = getCell(sim, c.q, c.r);
+      if (!cell) continue;
+      if (cell.owner === opp && cell.fortified && state.config.fortifyBlocksNonSpear) {
+        cell.fortified = false;
+      } else if (
+        state.config.homeBaseBastion &&
+        getHomeBaseOwner(c.q, c.r) === opp &&
+        cell.owner === opp &&
+        cell.bastion
+      ) {
+        cell.bastion = false;
+        cell.fortified = false;
+      } else {
+        cell.owner = player;
+        cell.fortified = false;
+      }
+    }
+    const targets = findPincerEnvelopTargets(sim, player, moveCells);
+    return {
+      cells: targets.map((t) => ({ q: t.q, r: t.r, type: 'ENVELOP' })),
+      summary:
+        targets.length > 0
+          ? `Envelop: auto-captures +${targets.length} pocket hex${targets.length > 1 ? 'es' : ''}`
+          : 'Envelop: surround a hex on ≥4/6 sides (≥3 silhouette)',
+    };
+  }
+
+  return { cells: [], summary: '' };
+}
+
+/**
+ * Compute 6-neighbor BFS supply connectivity from a player's owned Home Base hexes.
+ */
+export function computeSuppliedCells(boardCells, player) {
+  const supplied = new Set();
+  const queue = [];
+  for (const base of HOME_BASES[player]) {
+    const cell = getCell(boardCells, base.q, base.r);
+    if (cell && cell.owner === player) {
+      const k = hexKey(base.q, base.r);
+      supplied.add(k);
+      queue.push(base);
+    }
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const [dq, dr] of HEX_DIRS) {
+      const nb = getCell(boardCells, cur.q + dq, cur.r + dr);
+      if (nb && nb.owner === player) {
+        const nk = hexKey(nb.q, nb.r);
+        if (!supplied.has(nk)) {
+          supplied.add(nk);
+          queue.push({ q: nb.q, r: nb.r });
+        }
+      }
+    }
+  }
+  return supplied;
+}
+
+/**
+ * Pure deterministic turn resolution on the hexagonal board.
+ * resolveTurn(state, moveA, moveB) -> { nextState, events }
+ */
+export function resolveTurn(state, rawMoveA, rawMoveB) {
+  if (state.phase === 'FINISHED') {
+    return { nextState: cloneState(state), events: { alreadyFinished: true } };
+  }
+
+  const config = state.config;
+  const preCells = state.cells;
+
+  const autoA = !validateMove(state, 'A', rawMoveA).valid;
+  const autoB = !validateMove(state, 'B', rawMoveB).valid;
+  const moveA = autoA ? autoCompleteMove(state, 'A', rawMoveA) : rawMoveA.map((c) => ({ q: c.q, r: c.r }));
+  const moveB = autoB ? autoCompleteMove(state, 'B', rawMoveB) : rawMoveB.map((c) => ({ q: c.q, r: c.r }));
+
+  const clsA = classifyPentahex(moveA);
+  const clsB = classifyPentahex(moveB);
+  const classA = clsA.shapeClass;
+  const classB = clsB.shapeClass;
+
+  const nextState = cloneState(state);
+  const board = nextState.cells;
+
+  // Expire previous turn's craters & fortify flags (pre-turn fortify still protects via preCells in step 3)
+  for (let i = 0; i < board.length; i++) {
+    board[i].crater = false;
+    board[i].fortified = false;
+  }
+
+  // 1. Partition into overlap vs free hexes
+  const setA = new Set(moveA.map((c) => hexKey(c.q, c.r)));
+  const setB = new Set(moveB.map((c) => hexKey(c.q, c.r)));
+
+  const overlap = [];
+  const freeA = [];
+  const freeB = [];
+
+  for (const c of moveA) {
+    if (setB.has(hexKey(c.q, c.r))) overlap.push(c);
+    else freeA.push(c);
+  }
+  for (const c of moveB) {
+    if (!setA.has(hexKey(c.q, c.r))) freeB.push(c);
+  }
+
+  const events = {
+    turn: state.turn,
+    moveA,
+    moveB,
+    autoCompleted: { A: autoA, B: autoB },
+    classA,
+    classB,
+    shapeNameA: clsA.shapeName,
+    shapeNameB: clsB.shapeName,
+    overlap: overlap.map((c) => ({ q: c.q, r: c.r })),
+    clashWinner: null,
+    rpsWinner: compareClasses(classA, classB),
+    overlapOutcomes: [],
+    cratersCreated: [],
+    armorBroken: { A: [], B: [] },
+    bastionCracked: { A: [], B: [] },
+    enemyHits: { A: 0, B: 0 },
+    passives: {
+      pierce: { A: [], B: [] },
+      fortify: { A: [], B: [] },
+      envelop: { A: [], B: [] },
+      contestedEnvelop: [],
+    },
+    supply: {
+      isolated: { A: [], B: [] },
+      neutralized: { A: [], B: [] },
+    },
+    vpGained: { A: 0, B: 0 },
+    domination: { A: false, B: false },
+    vpTotal: { A: state.vp.A, B: state.vp.B },
+    tilesTotal: { A: 0, B: 0 },
+    winner: null,
+    winReason: null,
+  };
+
+  const captureOrCrack = (q, r, newOwner) => {
+    const idx = hexIndex(q, r);
+    const cell = board[idx];
+    const preCell = preCells[idx];
+    const opp = getOpponent(newOwner);
+
+    if (
+      config.homeBaseBastion &&
+      getHomeBaseOwner(q, r) === opp &&
+      preCell.owner === opp &&
+      preCell.bastion
+    ) {
+      cell.owner = opp;
+      const wasIntact = cell.bastion;
+      cell.bastion = false;
+      cell.fortified = false;
+      cell.crater = false;
+      if (wasIntact) events.bastionCracked[newOwner].push({ q, r });
+      return false;
+    }
+
+    if (cell.owner !== newOwner) {
+      cell.owner = newOwner;
+      cell.isolatedTurns = 0;
+      cell.bastion = false;
+    }
+    cell.fortified = false;
+    cell.crater = false;
+    return true;
+  };
+
+  // 2. Resolve overlap hexes
+  if (overlap.length > 0) {
+    const rps = compareClasses(classA, classB);
+    if (rps === 'A' || rps === 'B') {
+      events.clashWinner = rps;
+      const loser = getOpponent(rps);
+      for (const c of overlap) {
+        if (getCell(preCells, c.q, c.r).owner === loser) events.enemyHits[rps]++;
+        captureOrCrack(c.q, c.r, rps);
+        events.overlapOutcomes.push({ q: c.q, r: c.r, winner: rps });
+      }
+    } else {
+      events.clashWinner = 'MIRROR';
+      for (const c of overlap) {
+        const homeOwner = getHomeBaseOwner(c.q, c.r);
+        const preCell = getCell(preCells, c.q, c.r);
+        const homeBonusA = config.homeBaseBastion && homeOwner === 'A' && preCell.owner === 'A' ? 2 : 0;
+        const homeBonusB = config.homeBaseBastion && homeOwner === 'B' && preCell.owner === 'B' ? 2 : 0;
+        const supA = countLocalSupport(preCells, 'A', c.q, c.r) + homeBonusA;
+        const supB = countLocalSupport(preCells, 'B', c.q, c.r) + homeBonusB;
+
+        if (supA > supB) {
+          if (preCell.owner === 'B') events.enemyHits.A++;
+          captureOrCrack(c.q, c.r, 'A');
+          events.overlapOutcomes.push({ q: c.q, r: c.r, winner: 'A', supportA: supA, supportB: supB });
+        } else if (supB > supA) {
+          if (preCell.owner === 'A') events.enemyHits.B++;
+          captureOrCrack(c.q, c.r, 'B');
+          events.overlapOutcomes.push({ q: c.q, r: c.r, winner: 'B', supportA: supA, supportB: supB });
+        } else {
+          const cell = getCell(board, c.q, c.r);
+          cell.owner = null;
+          cell.fortified = false;
+          cell.bastion = false;
+          cell.isolatedTurns = 0;
+          cell.crater = true;
+          events.cratersCreated.push({ q: c.q, r: c.r });
+          events.overlapOutcomes.push({ q: c.q, r: c.r, winner: 'CRATER', supportA: supA, supportB: supB });
+        }
+      }
+    }
+  }
+
+  // 3. Resolve free (uncontested) hexes simultaneously against pre-turn armor
+  const resolveFree = (player, shapeClass, freeCells) => {
+    const opp = getOpponent(player);
+    for (const c of freeCells) {
+      const preCell = getCell(preCells, c.q, c.r);
+      if (preCell.owner === opp) {
+        events.enemyHits[player]++;
+        const blockedByArmor =
+          config.fortifyBlocksNonSpear && preCell.fortified && shapeClass !== SHAPE_CLASSES.SPEAR;
+        if (blockedByArmor) {
+          const cell = getCell(board, c.q, c.r);
+          cell.owner = opp;
+          cell.fortified = false;
+          events.armorBroken[player].push({ q: c.q, r: c.r });
+        } else {
+          if (preCell.fortified) events.armorBroken[player].push({ q: c.q, r: c.r });
+          captureOrCrack(c.q, c.r, player);
+        }
+      } else {
+        captureOrCrack(c.q, c.r, player);
+      }
+    }
+  };
+
+  resolveFree('A', classA, freeA);
+  resolveFree('B', classB, freeB);
+
+  // 4. Class passives (order-independent / A-B symmetric)
+  if (config.enableClassPassives) {
+    // 4a. SHIELD — Fortify
+    const applyShieldFortify = (player, shapeClass, moveCells) => {
+      if (shapeClass !== SHAPE_CLASSES.SHIELD) return;
+      for (const c of moveCells) {
+        const cell = getCell(board, c.q, c.r);
+        if (cell.owner === player && !cell.crater) {
+          cell.fortified = true;
+          if (config.homeBaseBastion && getHomeBaseOwner(c.q, c.r) === player) {
+            cell.bastion = true;
+          }
+          events.passives.fortify[player].push({ q: c.q, r: c.r });
+        }
+      }
+    };
+    applyShieldFortify('A', classA, moveA);
+    applyShieldFortify('B', classB, moveB);
+
+    // 4b. Compute SPEAR Pierce & PINCER Envelop simultaneously
+    const pierceTargetA =
+      classA === SHAPE_CLASSES.SPEAR && (events.clashWinner === 'A' || events.enemyHits.A >= 2)
+        ? findSpearPierceTarget(board, 'A', moveA)
+        : null;
+    const pierceTargetB =
+      classB === SHAPE_CLASSES.SPEAR && (events.clashWinner === 'B' || events.enemyHits.B >= 2)
+        ? findSpearPierceTarget(board, 'B', moveB)
+        : null;
+
+    const envelopA = classA === SHAPE_CLASSES.PINCER ? findPincerEnvelopTargets(board, 'A', moveA) : [];
+    const envelopB = classB === SHAPE_CLASSES.PINCER ? findPincerEnvelopTargets(board, 'B', moveB) : [];
+
+    if (pierceTargetA) {
+      captureOrCrack(pierceTargetA.q, pierceTargetA.r, 'A');
+      events.passives.pierce.A.push({ q: pierceTargetA.q, r: pierceTargetA.r, from: pierceTargetA.from });
+      events.passives.fortify.B = events.passives.fortify.B.filter(
+        (f) => !(f.q === pierceTargetA.q && f.r === pierceTargetA.r)
+      );
+    }
+    if (pierceTargetB) {
+      captureOrCrack(pierceTargetB.q, pierceTargetB.r, 'B');
+      events.passives.pierce.B.push({ q: pierceTargetB.q, r: pierceTargetB.r, from: pierceTargetB.from });
+      events.passives.fortify.A = events.passives.fortify.A.filter(
+        (f) => !(f.q === pierceTargetB.q && f.r === pierceTargetB.r)
+      );
+    }
+
+    const envKeysA = new Set(envelopA.map((t) => hexKey(t.q, t.r)));
+    const envKeysB = new Set(envelopB.map((t) => hexKey(t.q, t.r)));
+
+    for (const t of envelopA) {
+      if (envKeysB.has(hexKey(t.q, t.r))) {
+        events.passives.contestedEnvelop.push({ q: t.q, r: t.r });
+        continue;
+      }
+      captureOrCrack(t.q, t.r, 'A');
+      events.passives.envelop.A.push({ q: t.q, r: t.r });
+    }
+    for (const t of envelopB) {
+      if (envKeysA.has(hexKey(t.q, t.r))) continue;
+      captureOrCrack(t.q, t.r, 'B');
+      events.passives.envelop.B.push({ q: t.q, r: t.r });
+    }
+  }
+
+  // 5. Supply Cut-off (6-neighbor BFS from Home Base)
+  if (config.enableSupplyCutoff) {
+    for (const player of ['A', 'B']) {
+      const supplied = computeSuppliedCells(board, player);
+      for (let i = 0; i < board.length; i++) {
+        const cell = board[i];
+        if (cell.owner !== player) continue;
+        if (supplied.has(hexKey(cell.q, cell.r))) {
+          cell.isolatedTurns = 0;
+        } else {
+          cell.fortified = false;
+          cell.isolatedTurns += 1;
+          if (cell.isolatedTurns >= 2) {
+            cell.owner = null;
+            cell.isolatedTurns = 0;
+            events.supply.neutralized[player].push({ q: cell.q, r: cell.r });
+          } else {
+            events.supply.isolated[player].push({ q: cell.q, r: cell.r });
+          }
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < board.length; i++) board[i].isolatedTurns = 0;
+  }
+
+  // 6. Score VP & Victory checks
+  const cpOwners = CONTROL_POINTS.map((cp) => ({
+    cp,
+    owner: getCell(board, cp.q, cp.r).owner,
+  }));
+
+  for (const { cp, owner } of cpOwners) {
+    if (owner === 'A' || owner === 'B') events.vpGained[owner] += cp.vp;
+  }
+  for (const player of ['A', 'B']) {
+    if (cpOwners.every((entry) => entry.owner === player)) {
+      events.domination[player] = true;
+      events.vpGained[player] += 1;
+    }
+  }
+
+  nextState.vp.A += events.vpGained.A;
+  nextState.vp.B += events.vpGained.B;
+  events.vpTotal = { A: nextState.vp.A, B: nextState.vp.B };
+
+  const tilesA = countOwnedTiles(board, 'A');
+  const tilesB = countOwnedTiles(board, 'B');
+  events.tilesTotal = { A: tilesA, B: tilesB };
+
+  nextState.lastMove = {
+    A: { cells: moveA, shapeClass: classA, shapeName: clsA.shapeName },
+    B: { cells: moveB, shapeClass: classB, shapeName: clsB.shapeName },
+  };
+
+  const isCountedBreach = (cell, attacker) => {
+    if (cell.owner !== attacker) return false;
+    if (config.homeBaseBastion && config.enableSupplyCutoff && cell.isolatedTurns > 0) return false;
+    return true;
+  };
+  const breachByA = HOME_BASES.B.filter((b) => isCountedBreach(getCell(board, b.q, b.r), 'A')).length;
+  const breachByB = HOME_BASES.A.filter((b) => isCountedBreach(getCell(board, b.q, b.r), 'B')).length;
+
+  let winner = null;
+  let winReason = null;
+
+  if (breachByA >= 2 && breachByB >= 2) {
+    if (nextState.vp.A !== nextState.vp.B) winner = nextState.vp.A > nextState.vp.B ? 'A' : 'B';
+    else if (tilesA !== tilesB) winner = tilesA > tilesB ? 'A' : 'B';
+    else winner = 'DRAW';
+    winReason = 'BASE_BREACH';
+  } else if (breachByA >= 2) {
+    winner = 'A';
+    winReason = 'BASE_BREACH';
+  } else if (breachByB >= 2) {
+    winner = 'B';
+    winReason = 'BASE_BREACH';
+  }
+
+  if (!winner && (nextState.vp.A >= config.vpToWin || nextState.vp.B >= config.vpToWin)) {
+    if (nextState.vp.A > nextState.vp.B) {
+      winner = 'A';
+      winReason = 'VP_TARGET';
+    } else if (nextState.vp.B > nextState.vp.A) {
+      winner = 'B';
+      winReason = 'VP_TARGET';
+    } else if (tilesA !== tilesB) {
+      winner = tilesA > tilesB ? 'A' : 'B';
+      winReason = 'VP_TARGET';
+    } else if (state.turn >= config.suddenDeathTurn) {
+      winner = 'DRAW';
+      winReason = 'DRAW';
+    }
+  }
+
+  if (!winner && state.turn === config.maxTurns) {
+    if (nextState.vp.A > nextState.vp.B) {
+      winner = 'A';
+      winReason = 'TURN_LIMIT_VP';
+    } else if (nextState.vp.B > nextState.vp.A) {
+      winner = 'B';
+      winReason = 'TURN_LIMIT_VP';
+    } else if (tilesA > tilesB) {
+      winner = 'A';
+      winReason = 'TURN_LIMIT_TILES';
+    } else if (tilesB > tilesA) {
+      winner = 'B';
+      winReason = 'TURN_LIMIT_TILES';
+    }
+  }
+
+  if (!winner && state.turn >= config.suddenDeathTurn) {
+    if (nextState.vp.A > nextState.vp.B) {
+      winner = 'A';
+      winReason = 'SUDDEN_DEATH_VP';
+    } else if (nextState.vp.B > nextState.vp.A) {
+      winner = 'B';
+      winReason = 'SUDDEN_DEATH_VP';
+    } else if (tilesA > tilesB) {
+      winner = 'A';
+      winReason = 'SUDDEN_DEATH_TILES';
+    } else if (tilesB > tilesA) {
+      winner = 'B';
+      winReason = 'SUDDEN_DEATH_TILES';
+    } else {
+      winner = 'DRAW';
+      winReason = 'DRAW';
+    }
+  }
+
+  events.winner = winner;
+  events.winReason = winReason;
+
+  nextState.history.push({
+    turn: state.turn,
+    classA,
+    classB,
+    shapeNameA: clsA.shapeName,
+    shapeNameB: clsB.shapeName,
+    clashWinner: events.clashWinner,
+    overlapCount: overlap.length,
+    vpGained: { ...events.vpGained },
+    vpTotal: { ...events.vpTotal },
+    pierceA: events.passives.pierce.A.length,
+    pierceB: events.passives.pierce.B.length,
+    fortifyA: events.passives.fortify.A.length,
+    fortifyB: events.passives.fortify.B.length,
+    envelopA: events.passives.envelop.A.length,
+    envelopB: events.passives.envelop.B.length,
+    isolatedA: events.supply.isolated.A.length,
+    isolatedB: events.supply.isolated.B.length,
+    neutralizedA: events.supply.neutralized.A.length,
+    neutralizedB: events.supply.neutralized.B.length,
+    craters: events.cratersCreated.length,
+  });
+
+  if (winner) {
+    nextState.phase = 'FINISHED';
+    nextState.winner = winner;
+    nextState.winReason = winReason;
+  } else {
+    nextState.turn = state.turn + 1;
+    nextState.phase = 'PLANNING';
+  }
+
+  return { nextState, events };
+}
+
+export { hexDistance };
