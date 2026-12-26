@@ -13,6 +13,7 @@ import {
 } from './classifier.js';
 
 import {
+  MAPS, playerView, turnView,
   BOARD_CELL_COUNT,
   HOME_BASES,
   CONTROL_POINTS,
@@ -25,6 +26,8 @@ import {
   resolveTurn,
 } from './engine.js';
 
+import { chooseBotMove, botOrder } from './bot.js';
+import { lessons, provinces, replayFrames } from './modes.js';
 import { runSimulationsSync } from './simulator.js';
 import { SoloAITransport, BroadcastChannelTransport } from './transport.js';
 
@@ -98,20 +101,26 @@ log('=== 1. HEX CLASSIFIER TESTS (22 free / 186 fixed pentahexes) ===');
   assertEq(compareClasses('SPEAR', 'SPEAR'), null, 'Mirror match returns null');
 }
 
-log('=== 2. HEX ENGINE RULE TESTS (R=4, 61 hexes) ===');
+log('=== 2. HEX ENGINE RULE TESTS (R=5, 91 hexes) ===');
 {
   const s0 = createInitialState();
-  assertEq(BOARD_CELL_COUNT, 61, 'Regular hex radius 4 has exactly 61 hexes');
-  assertEq(getCell(s0.cells, -2, 4).owner, 'A', 'Player A center Home Base owned by A');
-  assertEq(getCell(s0.cells, 2, -4).owner, 'B', 'Player B center Home Base owned by B');
+  for (const side of ['A','B']) {
+    const homes = s0.cells.filter(c => c.owner === side);
+    assertEq(homes.length, 4, 'Four home cells per side');
+    assert(homes.every(c => c.bastion && HOME_BASES[side].some(h => h.q === c.q && h.r === c.r)), 'Home definitions agree');
+    assertEq(homes.reduce((sum,c) => sum + c.q + c.r/2, 0), 0, 'Centered home row');
+  }
+  assertEq(BOARD_CELL_COUNT, 91, 'Regular hex radius 5 has exactly 91 hexes');
+  assertEq(getCell(s0.cells, -2, 5).owner, 'A', 'Player A center Home Base owned by A');
+  assertEq(getCell(s0.cells, 2, -5).owner, 'B', 'Player B center Home Base owned by B');
   assertEq(getCell(s0.cells, 0, 0).owner, null, 'Center Crown (0,0) starts neutral');
 
-  // Every Control Point is at exact hex distance 4 from both Home Bases!
+  // Every Control Point is at exact hex distance 5 from both Home Bases!
   for (const cp of CONTROL_POINTS) {
     const distA = Math.min(...HOME_BASES.A.map((b) => hexDistance(cp, b)));
     const distB = Math.min(...HOME_BASES.B.map((b) => hexDistance(cp, b)));
-    assertEq(distA, 4, `CP (${cp.q},${cp.r}) is distance 4 from Base A`);
-    assertEq(distB, 4, `CP (${cp.q},${cp.r}) is distance 4 from Base B`);
+    assertEq(distA, 5, `CP (${cp.q},${cp.r}) is distance 5 from Base A`);
+    assertEq(distB, 5, `CP (${cp.q},${cp.r}) is distance 5 from Base B`);
   }
 
   // Disconnected rejected
@@ -129,12 +138,9 @@ log('=== 2. HEX ENGINE RULE TESTS (R=4, 61 hexes) ===');
   assert(validateMove(s0, 'A', autoPart).valid, 'Auto-complete from partial is valid');
 
   // Mirror clash & CRATER lifecycle on Crown (0,0)
-  // A straight SPEAR along diagonal q+r = const -> (-2,3),(-1,2),(0,1),(0,0),(1,-1)? Wait:
-  // Straight line along direction (1, -1): (-2,3), (-1,2), (0,1), (1,0), (2,-1) -> touches (-2,4) & (-1,4)!
-  // Let's collide BOTH players on Crown (0,0) with straight SPEARs:
-  // A: (-2,3), (-1,2), (0,1), (0,0), (0,-1) -> check diam: dist((-2,3),(0,-1)) = max(2,4,2) = 4 -> SPEAR!
-  // B: (2,-3), (1,-2), (0,-1), (0,0), (0,1) -> exact 180° mirror -> SPEAR!
-  // Overlap: (0,1), (0,0), (0,-1). Pre-turn localSupport = 0 for both on all 3 -> 3 CRATERS!
+  // Establish one forward outpost each for a three-cell collision.
+  getCell(s0.cells,-2,4).owner = 'A';
+  getCell(s0.cells,2,-4).owner = 'B';
   const spearA = [{ q: -2, r: 3 }, { q: -1, r: 2 }, { q: 0, r: 1 }, { q: 0, r: 0 }, { q: 0, r: -1 }];
   const spearB = [{ q: 2, r: -3 }, { q: 1, r: -2 }, { q: 0, r: -1 }, { q: 0, r: 0 }, { q: 0, r: 1 }];
   const r1 = resolveTurn(s0, spearA, spearB);
@@ -162,7 +168,7 @@ log('=== 2. HEX ENGINE RULE TESTS (R=4, 61 hexes) ===');
   // PINCER C-claw hitting (0,0): (0,0), (1,0), (1,1), (0,2), (-1,2) -> wait check diam & tris!
   // Simple C-claw around (0,1): (0,0), (1,0), (1,1), (0,2), (-1,2) -> dist((1,0),(-1,2))=2, tris=0 -> PINCER!
   const pincerAtk = [{ q: 0, r: 0 }, { q: 1, r: 0 }, { q: 1, r: 1 }, { q: 0, r: 2 }, { q: -1, r: 2 }];
-  const awayB = [{ q: 3, r: -3 }, { q: 4, r: -3 }, { q: 3, r: -2 }, { q: 4, r: -2 }, { q: 4, r: -4 }];
+  const awayB = [{ q: 3, r: -3 }, { q: 4, r: -3 }, { q: 3, r: -2 }, { q: 4, r: -2 }, { q: 3, r: -4 }];
   const rBlock = resolveTurn(sFort, pincerAtk, awayB);
   assertEq(rBlock.events.classA, 'PINCER', 'C-claw classified as PINCER');
   assertEq(getCell(rBlock.nextState.cells, 0, 0).owner, 'B', 'FORTIFIED blocks PINCER capture');
@@ -200,30 +206,109 @@ log('=== 2. HEX ENGINE RULE TESTS (R=4, 61 hexes) ===');
 
   // Base Breach with Bastion (1st hit cracks, 2nd supplied hit wins!)
   const sBreach = createInitialState();
-  // Supplied corridor for A from (-2,4) up to (2,-3): (-1,3),(0,2),(0,1),(1,0),(1,-1),(1,-2),(2,-3)
-  for (const [q, r] of [[-1, 3], [0, 2], [0, 1], [1, 0], [1, -1], [1, -2], [2, -3]]) {
+  // Supplied corridor for A from (-2,5) up to (2,-3): (-1,3),(0,2),(0,1),(1,0),(1,-1),(1,-2),(2,-3)
+  for (const [q, r] of [[-2,4], [-1, 3], [0, 2], [0, 1], [1, 0], [1, -1], [1, -2], [2, -3]]) {
     getCell(sBreach.cells, q, r).owner = 'A';
   }
-  const breachMove = [{ q: 1, r: -4 }, { q: 2, r: -4 }, { q: 2, r: -3 }, { q: 1, r: -3 }, { q: 1, r: -2 }];
-  const bCorner = [{ q: 4, r: -4 }, { q: 4, r: -3 }, { q: 3, r: -3 }, { q: 4, r: -2 }, { q: 3, r: -2 }];
+  const breachMove = [{ q: 1, r: -5 }, { q: 2, r: -5 }, { q: 2, r: -4 }, { q: 1, r: -4 }, { q: 2, r: -3 }];
+  const bCorner = [{ q: 3, r: -4 }, { q: 4, r: -3 }, { q: 3, r: -3 }, { q: 4, r: -2 }, { q: 3, r: -2 }];
   const rCrack = resolveTurn(sBreach, breachMove, bCorner);
   assertEq(rCrack.nextState.winner, null, '1st hit cracks Home Base Bastion');
-  assertEq(getCell(rCrack.nextState.cells, 1, -4).bastion, false, 'Bastion cracked on (1,-4)');
-  assertEq(getCell(rCrack.nextState.cells, 2, -4).bastion, false, 'Bastion cracked on (2,-4)');
+  assertEq(getCell(rCrack.nextState.cells, 1, -5).bastion, false, 'Bastion cracked on (1,-5)');
+  assertEq(getCell(rCrack.nextState.cells, 2, -5).bastion, false, 'Bastion cracked on (2,-5)');
   const rBreach = resolveTurn(rCrack.nextState, breachMove, bCorner);
   assertEq(rBreach.nextState.winner, 'A', '2nd supplied hit triggers Base Breach victory');
   assertEq(rBreach.nextState.winReason, 'BASE_BREACH', 'Win reason is BASE_BREACH');
 
   // 180° rotational symmetry: (q,r) <-> (-q,-r)
   const rot180 = (cells) => cells.map((c) => ({ q: -c.q, r: -c.r }));
-  const mA = [{ q: -2, r: 3 }, { q: -1, r: 2 }, { q: 0, r: 1 }, { q: 0, r: 0 }, { q: 1, r: -1 }]; // SPEAR
-  const mB = [{ q: 1, r: -3 }, { q: 0, r: -2 }, { q: 0, r: -1 }, { q: 1, r: -1 }, { q: 2, r: -2 }]; // PINCER/SHIELD
+  const mA = [{q:-2,r:4},{q:-2,r:3},{q:-1,r:2},{q:0,r:1},{q:0,r:0}];
+  const mB = [{q:2,r:-4},{q:1,r:-3},{q:0,r:-2},{q:0,r:-1},{q:1,r:-1}];
   const sym1 = resolveTurn(createInitialState(), mA, mB);
   const sym2 = resolveTurn(createInitialState(), rot180(mB), rot180(mA));
   assertEq(sym1.events.vpGained.A, sym2.events.vpGained.B, '180° symmetry: VP A == mirrored VP B');
   assertEq(sym1.events.vpGained.B, sym2.events.vpGained.A, '180° symmetry: VP B == mirrored VP A');
   assertEq(sym1.events.tilesTotal.A, sym2.events.tilesTotal.B, '180° symmetry: tiles A == mirrored tiles B');
   assertEq(sym1.events.tilesTotal.B, sym2.events.tilesTotal.A, '180° symmetry: tiles B == mirrored tiles A');
+}
+
+log('=== MAPS, ORDERS, TUTORIAL, FOG & REPLAYS ===');
+{
+  const move = list => list.map(([q,r])=>({q,r}));
+  const hold = move([[1,-5],[2,-5],[3,-5],[2,-4],[1,-4]]);
+  const opening = move(lessons[0].cells);
+  const base = createInitialState({fog:true, generalA:'ren'});
+  assertEq(base.cells.filter(c=>c.r===0).length,11,'Eleven hexes across');
+  assertEq(getCell(playerView(base,'A').cells,2,-3).hidden,true,'Distant cell concealed');
+  const first = resolveTurn(base,opening,hold,{A:true,B:true});
+  assertEq(first.events.tribute.A,1,'Ren scores a point for the crown');
+  assertEq(first.nextState.vp.A,3,'Ren bonus added once');
+  assertEq(first.nextState.spent.B,true,'Opponent also uses an order');
+  assertEq(base.spent.A,false,'Resolving does not mutate prior state');
+  const masked = turnView(first.nextState,first.events,'A');
+  assert(!('moveB' in masked.nextState.history[0]),'No full move in fogged history');
+  assert(masked.events.moveB.length<5,'Enemy orders filtered under fog');
+  assertEq(first.events.moveB.length,5,'Fog view does not change original events');
+  const second=resolveTurn(first.nextState,move(lessons[1].cells),hold,{A:true});
+  assertEq(second.events.skills.A,null,'Cannot repeat general order');
+  const third=resolveTurn(second.nextState,move(lessons[2].cells),hold);
+  assertEq(third.events.combo.A,2,'Three classes grant +2');
+  assertEq(third.nextState.chain.A.length,0,'Combo resets after payment');
+  assertEq(third.events.combo.B,0,'Identical classes do not chain');
+  const training = new SoloAITransport({lesson:true,config:{vpToWin:8,maxTurns:3,generals:false}});
+  let deadline = 0;
+  training.on('turn_start',p=>deadline=p.deadlineMs);
+  training.start();
+  assertEq(deadline,null,'Training has no timer');
+  for(const step of lessons) {
+    const cells = move(step.cells);
+    assert(validateMove(training.state,'A',cells).valid,'Valid lesson move');
+    training.submitMove(cells);
+    if (!training.state.winner) training._startTurnClock();
+  }
+  assertEq(training.state.winner,'A','Tutorial winnable in three steps');
+  training.destroy();
+
+  const siege = createInitialState({generalA:'akira'});
+  const advance=move([[0,0],[1,-1],[1,-2],[2,-3],[2,-4]]);
+  for (const [q,r] of [[-2,4],[-1,3],[0,2],[0,1],[1,-4]]) getCell(siege.cells,q,r).owner='A';
+  const defend=move([[3,-5],[4,-5],[4,-4],[5,-5],[5,-4]]);
+  const surrounded=resolveTurn(siege,advance,defend);
+  assertEq(getCell(surrounded.nextState.cells,2,-5).bastion,false,'Supplied siege strips protection');
+  assertEq(getCell(surrounded.nextState.cells,2,-5).owner,'B','Siege does not capture');
+  const rush=move([[1,-5],[2,-5],[2,-4],[1,-4],[1,-3]]);
+  const assault=resolveTurn(siege,rush,defend,{A:true});
+  assertEq(getCell(assault.nextState.cells,1,-5).owner,'A','Akira bypasses bastion');
+  const fort=createInitialState({generalA:'tomoe'});
+  getCell(fort.cells,-1,5).bastion=false;
+  const fortified=resolveTurn(fort,opening,hold,{A:true});
+  assertEq(getCell(fortified.nextState.cells,-1,5).bastion,true,'Tomoe repairs home');
+  assert(getCell(fortified.nextState.cells,0,0).fortified,'Tomoe fortifies a spear');
+  for (const map of Object.keys(MAPS)) {
+    const state=createInitialState({map});
+    for(const c of state.cells.filter(c=>c.blocked)) {
+      assert(!getCell(state.cells,-c.q,-c.r).point,'No blocked objective');
+      assert(getCell(state.cells,-c.q,-c.r).blocked,'Terrain is rotationally symmetric');
+      assertEq(validateMove(state,'A',[c,...opening.slice(0,4)]).reason,'BLOCKED','Blocked terrain rejected');
+    }
+    for(const cp of MAPS[map].points) assert(getCell(state.cells,cp.q,cp.r).point,'Objective placed');
+    for(const p of ['A','B']) assert(validateMove(state,p,autoCompleteMove(state,p)).valid,'Auto move valid on '+map);
+  }
+  for(const [index,province] of provinces.entries()) {
+    let state=createInitialState(province);
+    let seed=index+1;
+    const rng=()=>((seed=seed*16807%2147483647)/2147483647);
+    while(!state.winner && state.turn<=11) {
+      const a=chooseBotMove(state,'A','tactical',rng);
+      const b=chooseBotMove(state,'B',province.level,rng);
+      assert(validateMove(state,'A',a).valid && validateMove(state,'B',b).valid,'Legal campaign orders');
+      state=resolveTurn(state,a,b,{A:botOrder(state,'A',a),B:botOrder(state,'B',b)}).nextState;
+      assert(!state.cells.some(c=>c.blocked && c.owner),'Terrain stays neutral');
+    }
+    assert(!!state.winner,'Province can finish');
+    const replay=replayFrames(JSON.parse(JSON.stringify(state)));
+    assertEq(JSON.stringify(replay.at(-1).nextState),JSON.stringify(state),'Replay exactly reproduces province '+index);
+  }
 }
 
 log('=== 2B. TRANSPORT TESTS (SoloAI + 2-Tab BroadcastChannel hidden WEGO) ===');
@@ -235,7 +320,7 @@ log('=== 2B. TRANSPORT TESTS (SoloAI + 2-Tab BroadcastChannel hidden WEGO) ===')
   solo.on('turn_resolved', (r) => (soloResolved = r));
   solo.start();
   assert(soloReady !== null && soloReady.localPlayer === 'A', 'SoloAITransport emits ready as Player A');
-  const moveA1 = [{ q: -2, r: 3 }, { q: -1, r: 2 }, { q: 0, r: 1 }, { q: 0, r: 0 }, { q: 1, r: 0 }];
+  const moveA1 = [{q:-2,r:4},{q:-2,r:3},{q:-1,r:2},{q:0,r:1},{q:0,r:0}];
   solo.submitMove(moveA1);
   assert(soloResolved !== null && soloResolved.events.turn === 1, 'SoloAITransport resolves Turn 1 on Lock In');
   solo.destroy();
@@ -289,7 +374,7 @@ log('=== 2B. TRANSPORT TESTS (SoloAI + 2-Tab BroadcastChannel hidden WEGO) ===')
   assertEq(readyA?.localPlayer, 'A', '2-Tab Host assigned Player A');
   assertEq(readyB?.localPlayer, 'B', '2-Tab Guest assigned Player B');
 
-  const moveB1 = [{ q: 2, r: -3 }, { q: 1, r: -2 }, { q: 0, r: -1 }, { q: 0, r: 0 }, { q: -1, r: 0 }];
+  const moveB1 = [{q:2,r:-4},{q:1,r:-3},{q:0,r:-2},{q:0,r:-1},{q:1,r:-1}];
   tabB.submitMove(moveB1);
   assertEq(oppLockedA, true, 'Tab A notified that Tab B locked in');
   assertEq(resA, null, 'Hidden WEGO: Tab A does not resolve until A locks in');

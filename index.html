@@ -1,249 +1,246 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Silhouette Wars — Hex WEGO Strategy (Greybox)</title>
-  <link rel="stylesheet" href="./styles.css" />
-</head>
-<body>
-  <div id="app" class="app-shell">
-    <!-- Top Header / HUD Bar -->
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">⬡</span>
-        <div>
-          <div class="brand-title">SILHOUETTE WARS · HEX</div>
-          <div class="brand-sub">WEGO Pentahex Tactics · 61-Hex Arena · SHAPE UP</div>
-        </div>
-      </div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6e5c9" />
+    <title>Silhouette Wars — Shape Shift</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="preload" href="./assets/duel.png" as="image" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23b32f1a' d='M16 0 30 8v16L16 32 2 24V8Z'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23fff2d6'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./jam.css" />
+    <link rel="stylesheet" href="./legends.css" />
+    <link rel="preload" href="./assets/spirits.png" as="image" />
+  </head>
+  <body>
+    <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <filter id="wash" color-interpolation-filters="sRGB">
+        <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -.55 -.55 -.55 0 1.65" />
+        <feComposite in2="SourceGraphic" operator="in" />
+      </filter>
+      <symbol id="swords" viewBox="0 0 24 24">
+        <path
+          d="m2 2 4 1 12 12-3 3L3 6ZM14 19l5-5m-2.5 2.5 5 5M20 22l2-2M14 8l5-5 3-1-1 4-5 5M10 15l-2 2-1-1 2-2M5 14l5 5m-2.5-2.5-5 5M2 20l2 2"
+        />
+      </symbol>
+      <symbol id="solo" viewBox="0 0 24 24">
+        <circle cx="12" cy="7" r="4" />
+        <path d="M4 21v-2a7 6 0 0 1 7-6h2a7 6 0 0 1 7 6v2Z" />
+      </symbol>
+      <symbol id="duo" viewBox="0 0 24 24">
+        <circle cx="9" cy="7" r="4" />
+        <path d="M1 21v-2a7 6 0 0 1 7-6h2a7 6 0 0 1 7 6v2ZM16 3a4 4 0 0 1 0 8m2 3q5 1 5 7h-3" />
+      </symbol>
+      <symbol id="book" viewBox="0 0 24 24">
+        <path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15" />
+      </symbol>
+      <symbol id="gear" viewBox="0 0 24 24">
+        <path
+          d="M10 2h4l.7 2.4 2 .9 2.2-1.1 2.7 3-1.2 2 .9 2.1 1.7.7-.5 3.6-2.3.4-1.4 1.8.4 2-3.4 2-1.7-1.8H10l-1.7 1.8-3.4-2 .4-2L4 16l-2.4-.4L1 12l1.9-.7.8-2.1-1.2-2 2.7-3 2.2 1.1 2-.9Z"
+        />
+        <circle cx="12" cy="12" r="3.5" />
+      </symbol>
+      <symbol id="back" viewBox="0 0 24 24"><path d="M21 12H3m8-8-8 8 8 8" /></symbol>
+      <symbol id="keep" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          d="M12 0C11 4 6 6 2 6l4 3h12l4-3c-4 0-9-2-10-6ZM7 10c-1 2-4 3-7 3l4 3h16l4-3c-3 0-6-1-7-3ZM5 17l-2 6h7v-4h4v4h7l-2-6Z"
+        />
+      </symbol>
+      <symbol id="crown" viewBox="0 0 24 24">
+        <path fill="currentColor" d="M1 5l6 5 5-8 5 8 6-5-3 13H4Zm3 15h16v2H4Z" />
+      </symbol>
+      <symbol id="beacon" viewBox="0 0 24 24">
+        <path fill="currentColor" fill-rule="evenodd" d="M12 0 23 12 12 24 1 12Zm0 6-5 6 5 6 5-6Z" />
+      </symbol>
+      <symbol id="armor" viewBox="0 0 24 24">
+        <path fill="currentColor" d="M12 1 2 5q0 12 10 18Q22 17 22 5Zm0 4 6 2q-1 7-6 11Z" />
+      </symbol>
+      <symbol id="mountain" viewBox="0 0 24 24">
+        <path fill="currentColor" fill-rule="evenodd" d="M0 21 9 2l5 10 3-6 7 15ZM9 7l-3 7 3-2 3 2Z" />
+      </symbol>
+      <symbol id="river" viewBox="0 0 24 24">
+        <path
+          stroke="currentColor"
+          fill="none"
+          stroke-width="2"
+          d="M1 7q3-4 7 0t7 0 8 0M1 13q3-4 7 0t7 0 8 0M1 19q3-4 7 0t7 0 8 0"
+        />
+      </symbol>
+      <symbol id="bridge" viewBox="0 0 24 24">
+        <path
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          d="M2 19V7m20 12V7M1 13Q12 1 23 13M1 17Q12 5 23 17M6 9v5m6-8v5m6-2v5"
+        />
+      </symbol>
+      <symbol id="flag" viewBox="0 0 24 24"><path d="M4 22V3q4-2 8 0t8 0v11q-5 2-8 0t-8 0" /></symbol>
+    </svg>
 
-      <div class="hud-center" id="hud-center" hidden>
-        <div class="score-pill player-a" id="score-a">
-          <span class="dot dot-a"></span>
-          <span class="score-label" id="label-a">Player A</span>
-          <strong class="score-vp" id="vp-a">0 / 12</strong>
-          <span class="score-tiles" id="tiles-a">3 hex</span>
-        </div>
+    <main>
+      <section class="start-screen" id="start-screen" aria-label="Главное меню">
+        <div id="tools"><button id="lang">RU</button><button class="audio"></button></div>
+        <div class="leaves" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="menu">
+          <h1 aria-label="Silhouette Wars">
+            <svg viewBox="0 0 500 214" aria-hidden="true">
+              <text x="250" y="92" textLength="494" lengthAdjust="spacingAndGlyphs">SILHOUETTE</text>
+              <text x="250" y="198" textLength="318" lengthAdjust="spacingAndGlyphs">WARS</text>
+              <path id="swash" d="M1 160 68 148 79 150 59 154 82 153 72 163 14 167 41 163Z" />
+              <use href="#swash" transform="translate(500 0) scale(-1 1)" />
+            </svg>
+          </h1>
+          <div class="subtitle">SHAPE SHIFT</div>
 
-        <div class="turn-box">
-          <div class="turn-top">
-            <span id="turn-label">Turn 1 / 10</span>
-            <span class="phase-badge" id="phase-badge">PLANNING</span>
-          </div>
-          <div class="timer-row">
-            <div class="timer-track"><div class="timer-fill" id="timer-fill"></div></div>
-            <span class="timer-text" id="timer-text">12.0s</span>
-          </div>
-        </div>
-
-        <div class="score-pill player-b" id="score-b">
-          <span class="score-tiles" id="tiles-b">3 hex</span>
-          <strong class="score-vp" id="vp-b">0 / 12</strong>
-          <span class="score-label" id="label-b">Player B</span>
-          <span class="dot dot-b"></span>
-        </div>
-      </div>
-
-      <div class="topbar-actions">
-        <button type="button" class="btn btn-sm" id="btn-toggle-dev" aria-expanded="true">DEV / BALANCE</button>
-        <button type="button" class="btn btn-sm btn-ghost" id="btn-menu" hidden>Menu</button>
-      </div>
-    </header>
-
-    <!-- Main Layout: Stage + Collapsible Dev Balance Panel -->
-    <main class="workspace">
-      <!-- Start Screen -->
-      <section class="start-screen" id="start-screen">
-        <div class="start-card">
-          <h1>Silhouette Wars · Hex Edition</h1>
-          <p class="start-lead">
-            Simultaneous-turn (WEGO) strategy on a <strong>61-hex arena (R=4)</strong>. Paint <strong>5 connected hexes</strong>
-            (22 pentahexes) to form a <strong>SPEAR</strong>, <strong>SHIELD</strong>, or <strong>PINCER</strong>.
-            Race to <strong>12 VP</strong> or breach <strong>2/3</strong> enemy Home Base hexes.
-          </p>
-
-          <div class="triangle-strip">
-            <span class="cls-tag cls-spear">SPEAR (diam ≥ 4)</span>
-            <span class="arrow">&gt;</span>
-            <span class="cls-tag cls-shield">SHIELD (cluster ▲)</span>
-            <span class="arrow">&gt;</span>
-            <span class="cls-tag cls-pincer">PINCER (arc / claw)</span>
-            <span class="arrow">&gt;</span>
-            <span class="cls-tag cls-spear">SPEAR</span>
-          </div>
-
-          <div class="menu-grid">
-            <!-- 1. Play vs AI -->
-            <div class="menu-box">
-              <div class="menu-box-title">1. Solo vs AI</div>
-              <div class="diff-row" role="radiogroup" aria-label="AI Difficulty">
-                <button type="button" class="chip" data-bot="easy">L1 Easy</button>
-                <button type="button" class="chip active" data-bot="tactical">L2 Tactical</button>
-                <button type="button" class="chip" data-bot="predictor">L3 Predictor</button>
-              </div>
-              <button type="button" class="btn btn-primary btn-block" id="btn-play-ai">Play vs AI</button>
-            </div>
-
-            <!-- 2. Online Room / 2-Tab Test -->
-            <div class="menu-box">
-              <div class="menu-box-title">2. Online Room / 2-Tab Test</div>
-              <div class="room-tabs">
-                <button type="button" class="chip active" data-net="broadcast">2-Tab Local</button>
-                <button type="button" class="chip" data-net="ws">WebSocket Server</button>
-              </div>
-              <div class="room-controls">
-                <input type="text" id="input-room-code" class="input-code" maxlength="6" placeholder="CODE" aria-label="Room code" />
-                <button type="button" class="btn btn-primary" id="btn-room-join">Create / Join</button>
-              </div>
-              <div class="room-subactions">
-                <button type="button" class="btn btn-sm" id="btn-quick-match" hidden>Quick Match (WS)</button>
-                <span class="muted-note" id="net-mode-hint">Zero-server BroadcastChannel test via ?room=CODE</span>
-              </div>
-            </div>
-
-            <!-- 3. Balance Simulator -->
-            <div class="menu-box">
-              <div class="menu-box-title">3. Engine &amp; Balance Telemetry</div>
-              <p class="muted-note">
-                Run 200 deterministic Bot-vs-Bot hex matches in-memory to verify 50/50 symmetry, turn length, and RPS class balance.
-              </p>
-              <button type="button" class="btn btn-block" id="btn-open-sim">Balance Simulator</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Game Stage -->
-      <section class="game-stage" id="game-stage" hidden>
-        <!-- Room / Waiting / Match Status Banner -->
-        <div class="status-banner" id="status-banner" hidden>
-          <span id="status-banner-text"></span>
-          <div class="status-banner-actions" id="status-banner-actions"></div>
-        </div>
-
-        <!-- Reveal / Clash Overlay Strip -->
-        <div class="reveal-strip" id="reveal-strip" aria-live="polite">
-          <span id="reveal-text">Paint 5 connected hexes touching your territory. Click or drag to paint, right-click to erase.</span>
-        </div>
-
-        <!-- SVG Hexagonal Board -->
-        <div class="hex-board-frame">
-          <svg
-            id="hex-board"
-            class="hex-board-svg"
-            viewBox="-268 -244 536 488"
-            role="grid"
-            aria-label="Hexagonal 61-hex strategy board"
-          ></svg>
-        </div>
-
-        <!-- Live Classifier & Action Bar -->
-        <div class="control-bar">
-          <div class="classifier-readout">
-            <div class="class-row">
-              <span class="cell-count-badge" id="cell-count-badge">0 / 5</span>
-              <span class="live-class-badge cls-none" id="live-class-badge">NO SHAPE</span>
-              <span class="triangle-hint" id="triangle-hint">SPEAR &gt; SHIELD &gt; PINCER &gt; SPEAR</span>
-            </div>
-            <div class="passive-row">
-              <span class="validity-msg" id="validity-msg">Paint 5 connected hexes anchored to your territory.</span>
-              <span class="passive-preview-msg" id="passive-preview-msg"></span>
-            </div>
-          </div>
-
-          <div class="action-buttons">
-            <button type="button" class="btn" id="btn-clear" title="Clear selection (Esc)">Clear</button>
-            <button type="button" class="btn btn-primary" id="btn-lock-in" disabled title="Lock in move (Enter / Space)">
-              Lock In
+          <div class="tabs" role="group" aria-label="Режим игры">
+            <button data-mode="solo" aria-pressed="true">
+              <svg><use href="#solo" /></svg>Против ИИ
             </button>
-            <button type="button" class="btn" id="btn-rematch" hidden>Rematch</button>
+            <button data-mode="campaign" aria-pressed="false">
+              <svg><use href="#flag" /></svg>Кампания
+            </button>
+            <button data-mode="duo" aria-pressed="false">
+              <svg><use href="#duo" /></svg>Вдвоём
+            </button>
+            <a class="trio-link" href="./trio.html">Втроём</a>
           </div>
-        </div>
 
-        <!-- Compact Legend -->
-        <div class="legend-bar">
-          <span><i class="lg-swatch lg-a"></i>Player A (Bottom)</span>
-          <span><i class="lg-swatch lg-b"></i>Player B (Top)</span>
-          <span><i class="lg-swatch lg-crater">✕</i>Crater (1t)</span>
-          <span><i class="lg-swatch lg-fort"></i>Fortified</span>
-          <span><i class="lg-swatch lg-iso"></i>Isolated (2t→neutral)</span>
-          <span><i class="lg-swatch lg-ghost"></i>Enemy Last Turn</span>
-          <span><strong>★+2</strong> Crown</span>
-          <span><strong>◆+1</strong> Beacon</span>
-          <span><strong>⌂</strong> Home Bastion</span>
+          <div id="ruleset"><button data-rule="classic"></button><button data-rule="blitz"></button></div>
+          <button id="setup-open" aria-haspopup="dialog"><span id="setup-text"></span> <b>›</b></button>
+          <div id="campaign-options" hidden>
+            <button id="province-open"></button>
+            <p id="province-info"></p>
+            <button class="brush" id="march">
+              <svg><use href="#flag" /></svg>В поход
+            </button>
+          </div>
+          <div id="solo-options">
+            <div class="choices" role="group" aria-label="Сложность">
+              <button data-bot="easy" aria-pressed="false"><i></i>Новичок</button>
+              <button data-bot="tactical" aria-pressed="true"><i></i>Тактик</button>
+              <button data-bot="predictor" aria-pressed="false"><i></i>Стратег</button>
+            </div>
+            <button class="brush" id="btn-play-ai">
+              <svg><use href="#swords" /></svg>Начать бой
+            </button>
+          </div>
+
+          <div id="duo-options" hidden>
+            <div class="choices" role="group" aria-label="Соединение">
+              <button data-net="broadcast" aria-pressed="true">Две вкладки</button>
+              <button data-net="ws" aria-pressed="false">По сети</button>
+            </div>
+            <p id="net-mode-hint">Игра в двух вкладках одного браузера.</p>
+            <div class="join">
+              <input
+                id="input-room-code"
+                maxlength="6"
+                placeholder="Код"
+                aria-label="Код комнаты"
+                autocomplete="off"
+              />
+              <button class="brush" id="btn-room-join">Создать комнату</button>
+            </div>
+            <button id="btn-quick-match" hidden>Найти соперника</button>
+          </div>
+
+          <nav class="menu-links">
+            <button data-help>
+              <svg><use href="#book" /></svg>Как играть
+            </button>
+            <button id="learn">
+              <svg><use href="#solo" /></svg>Обучение
+            </button>
+          </nav>
+          <div class="extras">
+            <button id="tasks"></button><button id="archive"></button> <button id="credits">Credits</button
+            ><button class="replay-link" data-review hidden>Повтор последнего боя</button>
+          </div>
         </div>
       </section>
 
-      <!-- Collapsible Dev / Balance Side Panel -->
-      <aside class="dev-panel" id="dev-panel">
-        <div class="dev-header">
-          <strong>DEV / BALANCE PANEL</strong>
-          <button type="button" class="btn btn-xs btn-ghost" id="btn-close-dev" aria-label="Collapse panel">✕</button>
+      <section class="game-stage" id="game-stage" hidden>
+        <header>
+          <button id="btn-menu">
+            <svg><use href="#back" /></svg>В меню
+          </button>
+          <div class="clock" id="hud-center">
+            <div><strong id="turn-label"></strong><span id="phase-badge"></span><b id="timer-text"></b></div>
+            <div class="timer-track"><div id="timer-fill"></div></div>
+          </div>
+          <nav>
+            <button data-help aria-label="Как играть">
+              <svg><use href="#book" /></svg>
+            </button>
+            <button data-settings aria-label="Настройки и журнал">
+              <svg><use href="#gear" /></svg>
+            </button>
+          </nav>
+        </header>
+        <div id="status-banner" role="status" hidden>
+          <span id="status-banner-text"></span>
+          <div id="status-banner-actions"></div>
         </div>
-
-        <!-- 1. Turn Log -->
-        <details class="dev-section" open>
-          <summary>1. Turn Log</summary>
-          <div class="turn-log" id="turn-log">
-            <div class="log-empty">No turns resolved yet.</div>
+        <div class="battle">
+          <section class="side" id="score-a">
+            <div class="crest"></div>
+            <h2 id="label-a"></h2>
+            <strong id="vp-a"></strong>
+            <div class="progress"></div>
+            <span id="tiles-a"></span>
+            <small id="gain-a"></small>
+          </section>
+          <section class="side" id="score-b">
+            <div class="crest"></div>
+            <h2 id="label-b"></h2>
+            <strong id="vp-b"></strong>
+            <div class="progress"></div>
+            <span id="tiles-b"></span>
+            <small id="gain-b"></small>
+          </section>
+          <div class="board">
+            <div id="duel-fx" aria-hidden="true"></div>
+            <div id="victory" hidden></div>
+            <svg
+              id="hex-board"
+              viewBox="-312 -280 624 560"
+              role="grid"
+              aria-label="Поле из 91 клетки, 11 в ширину"
+            ></svg>
           </div>
-        </details>
-
-        <!-- 2. Live Balance Parameters -->
-        <details class="dev-section" open>
-          <summary>2. Live Balance Params <span class="muted-inline">(next match)</span></summary>
-          <form class="params-form" id="params-form">
-            <label class="param-row">
-              <span>turnTimerSec</span>
-              <input type="number" id="param-timer" min="3" max="60" value="12" />
-            </label>
-            <label class="param-row">
-              <span>vpToWin</span>
-              <input type="number" id="param-vp" min="4" max="30" value="12" />
-            </label>
-            <label class="param-check">
-              <input type="checkbox" id="param-supply" checked />
-              <span>enableSupplyCutoff</span>
-            </label>
-            <label class="param-check">
-              <input type="checkbox" id="param-passives" checked />
-              <span>enableClassPassives</span>
-            </label>
-            <label class="param-check">
-              <input type="checkbox" id="param-fortify" checked />
-              <span>fortifyBlocksNonSpear</span>
-            </label>
-            <label class="param-check">
-              <input type="checkbox" id="param-bastion" checked />
-              <span>homeBaseBastion (anti-rush)</span>
-            </label>
-            <button type="button" class="btn btn-sm btn-block" id="btn-apply-restart">Apply &amp; Restart Match</button>
-          </form>
-        </details>
-
-        <!-- 3. 200-Match Bot-vs-Bot Simulator -->
-        <details class="dev-section" id="sim-section" open>
-          <summary>3. Bot-vs-Bot Balance Simulator</summary>
-          <div class="sim-controls">
-            <select id="sim-matchup" aria-label="Simulation matchup">
-              <option value="predictor:predictor" selected>L3 Predictor vs L3 Predictor</option>
-              <option value="tactical:tactical">L2 Tactical vs L2 Tactical</option>
-              <option value="predictor:tactical">L3 Predictor vs L2 Tactical</option>
-              <option value="predictor:easy">L3 Predictor vs L1 Easy</option>
-              <option value="easy:easy">L1 Easy vs L1 Easy</option>
-            </select>
-            <button type="button" class="btn btn-primary btn-block" id="btn-run-sim">Run 200 Bot-vs-Bot Sims</button>
-            <div class="sim-progress" id="sim-progress" hidden></div>
+        </div>
+        <div id="tactical-bar">
+          <button id="hint" hidden></button> <button id="pattern"></button><span id="chain"></span>
+          <button id="skill" aria-pressed="false"></button>
+        </div>
+        <div class="reveal-strip" id="reveal-strip" aria-live="polite"><span id="reveal-text"></span></div>
+        <footer>
+          <div class="selection">
+            <b id="cell-count-badge"></b>
+            <div><strong id="live-class-badge"></strong><span id="triangle-hint"></span></div>
           </div>
-          <div class="sim-output" id="sim-output">
-            <div class="log-empty">Click "Run 200 Bot-vs-Bot Sims" to compute hex balance metrics with current Dev params.</div>
+          <div class="feedback"><span id="validity-msg"></span><span id="passive-preview-msg"></span></div>
+          <div class="actions">
+            <button id="btn-clear" title="Очистить (Esc)">Сбросить</button>
+            <button class="brush" id="btn-lock-in" disabled title="Подтвердить (Enter или пробел)">
+              Подтвердить
+            </button>
+            <button id="banner" hidden></button><button id="more-tasks" hidden></button
+            ><button data-review hidden>Повтор</button>
+            <button id="next-stage" class="brush" hidden>Дальше</button>
+            <button class="brush" id="btn-rematch" hidden>Ещё бой</button>
           </div>
-        </details>
-      </aside>
+        </footer>
+      </section>
     </main>
-  </div>
-
-  <script type="module" src="./ui.js"></script>
-</body>
+    <dialog id="modal">
+      <div class="dialogtop"><strong id="heading"></strong><button id="close">×</button></div>
+      <div id="content"></div>
+    </dialog>
+    <script type="module" src="./app.js"></script>
+  </body>
 </html>

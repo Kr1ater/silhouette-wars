@@ -1,10 +1,16 @@
 {
   "name": "silhouette-wars",
-  "version": "0.1.0",
-  "description": "Silhouette Wars - WEGO Pentomino Tactics Greybox Prototype (SHAPE UP)",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Silhouette Wars | Shape Shift — tactics for the AI Browser Game Jam 6",
   "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "start": "node server.js",
-    "test": "node test.mjs"
+    "test": "node test.mjs && node trio.test.mjs && node arts.test.mjs && node legends.test.mjs && node network.test.mjs",
+    "balance": "node balance.mjs",
+    "build": "node release.mjs"
   }
 }

@@ -4,7 +4,7 @@
  */
 
 import { createInitialState, resolveTurn, createRng } from './engine.js';
-import { chooseBotMove } from './bot.js';
+import { chooseBotMove, botOrder } from './bot.js';
 
 /**
  * Run a single complete match between botA and botB.
@@ -38,7 +38,7 @@ export function simulateSingleMatch({
       moveA = chooseBotMove(state, 'A', botA, rng);
     }
 
-    const { nextState, events } = resolveTurn(state, moveA, moveB);
+    const { nextState, events } = resolveTurn(state, moveA, moveB, { A: botOrder(state,'A',moveA), B: botOrder(state,'B',moveB) });
     classTurns.A[events.classA]++;
     classTurns.B[events.classB]++;
 

@@ -1,11 +1,11 @@
 /**
- * bot.js — 3-level AI opponent for Hexagonal Silhouette Wars (R=4, 61 hexes).
+ * bot.js — 3-level AI opponent for Hexagonal Silhouette Wars (R=5, 91 hexes).
  *   Level 1 ('easy'):      Random valid pentahex with light Control Point bias.
  *   Level 2 ('tactical'):  Tactical greedy evaluator (VP, Base Breach/Defense, Armor, Passives, Supply Cut-off).
  *   Level 3 ('predictor'): Adaptive Counter-Predictor tracking opponent's last 3+ class choices + board incentives,
  *                          with ~15% exploration entropy.
  *
- * Precomputes all legal board placements of all 186 fixed pentahexes on the 61-hex arena
+ * Precomputes all legal board placements of all 186 fixed pentahexes on the 91-hex arena
  * for blazingly fast, zero-bias stratified sampling across SPEAR / SHIELD / PINCER.
  */
 
@@ -22,7 +22,8 @@ import {
   BOARD_HEXES,
   BOARD_CELL_COUNT,
   HOME_BASES,
-  CONTROL_POINTS,
+  MAPS,
+  playerView,
   hexIndex,
   getCell,
   getOpponent,
@@ -43,7 +44,7 @@ export const BOT_LEVELS = Object.freeze({
   predictor: { id: 'predictor', level: 3, name: 'L3 Counter-Predictor' },
 });
 
-// Precompute ALL valid 5-hex placements on the 61-hex board, grouped by class.
+// Precompute ALL valid 5-hex placements on the 91-hex board, grouped by class.
 const PLACEMENTS_BY_CLASS = {
   SPEAR: [],
   SHIELD: [],
@@ -78,7 +79,7 @@ for (const cls of ['SPEAR', 'SHIELD', 'PINCER']) {
 }
 
 /**
- * Build fast 61-hex anchor & crater lookup masks.
+ * Build fast 91-hex anchor & crater lookup masks.
  */
 function buildMasks(boardCells, player) {
   const craterMask = new Uint8Array(BOARD_CELL_COUNT);
@@ -87,7 +88,7 @@ function buildMasks(boardCells, player) {
 
   for (let i = 0; i < BOARD_CELL_COUNT; i++) {
     const cell = boardCells[i];
-    if (cell.crater) craterMask[i] = 1;
+    if (cell.crater || cell.blocked) craterMask[i] = 1;
     if (cell.owner === player) {
       hasOwned = true;
       anchorMask[i] = 1;
@@ -99,7 +100,9 @@ function buildMasks(boardCells, player) {
   }
 
   if (!hasOwned) {
-    for (const b of HOME_BASES[player]) {
+    for (const b of boardCells[0].terrain === 'outside'
+      ? boardCells.filter((c) => c.start === player)
+      : HOME_BASES[player]) {
       const bi = hexIndex(b.q, b.r);
       if (bi !== -1) anchorMask[bi] = 1;
     }
@@ -123,13 +126,7 @@ export function sampleValidCandidates(state, player, perClassLimit = 36, rng = M
     for (let i = 0; i < all.length; i++) {
       const p = all[i];
       const idx = p.idx;
-      if (
-        craterMask[idx[0]] |
-        craterMask[idx[1]] |
-        craterMask[idx[2]] |
-        craterMask[idx[3]] |
-        craterMask[idx[4]]
-      ) {
+      if (craterMask[idx[0]] | craterMask[idx[1]] | craterMask[idx[2]] | craterMask[idx[3]] | craterMask[idx[4]]) {
         continue;
       }
       if (
@@ -137,7 +134,8 @@ export function sampleValidCandidates(state, player, perClassLimit = 36, rng = M
           anchorMask[idx[1]] |
           anchorMask[idx[2]] |
           anchorMask[idx[3]] |
-          anchorMask[idx[4]]) === 0
+          anchorMask[idx[4]]) ===
+        0
       ) {
         continue;
       }
@@ -155,7 +153,7 @@ export function sampleValidCandidates(state, player, perClassLimit = 36, rng = M
         let isUrgent = false;
         for (let j = 0; j < 5; j++) {
           const c = p.cells[j];
-          if (c.r === 0 && (c.q === 0 || c.q === -3 || c.q === 3)) {
+          if (state.cells[p.idx[j]].point) {
             isUrgent = true;
             break;
           }
@@ -249,11 +247,11 @@ export function predictOpponentClasses(state, player) {
   for (let i = 0; i < BOARD_CELL_COUNT; i++) {
     const cell = board[i];
     if (cell.owner === player && cell.fortified) {
-      if (getControlPoint(cell.q, cell.r) || forwardProgress(player, cell.r) >= 3) {
+      if (cell.point || forwardProgress(player, cell.r) >= 3) {
         myFortifiedFront++;
       }
     }
-    if (cell.owner === opp && !cell.fortified && getControlPoint(cell.q, cell.r)) {
+    if (cell.owner === opp && !cell.fortified && cell.point) {
       oppUnfortifiedCP++;
     }
     if (cell.owner === player && !cell.fortified && forwardProgress(player, cell.r) >= 4) {
@@ -290,7 +288,8 @@ function evaluateCandidate(state, player, candidate, context) {
   const preOppBaseOwnedByMe = oppBaseCells.filter((b) => getCell(board, b.q, b.r).owner === player).length;
   const preOwnBaseOwnedByOpp = ownBaseCells.filter((b) => getCell(board, b.q, b.r).owner === opp).length;
   const preOwnBaseCracked = ownBaseCells.filter(
-    (b) => getCell(board, b.q, b.r).owner === player && config.homeBaseBastion && !getCell(board, b.q, b.r).bastion
+    (b) =>
+      getCell(board, b.q, b.r).owner === player && config.homeBaseBastion && !getCell(board, b.q, b.r).bastion,
   ).length;
 
   const sim = cloneCells(board);
@@ -306,7 +305,7 @@ function evaluateCandidate(state, player, candidate, context) {
     const c = cells[j];
     const ci = idx[j];
     const pre = board[ci];
-    const cp = getControlPoint(c.q, c.r);
+    const cp = getControlPoint(c.q, c.r, state.config.map);
     const fp = forwardProgress(player, c.r);
     const baseOwner = getHomeBaseOwner(c.q, c.r);
     const centerDist = Math.abs(hexVisualX(c.q, c.r));
@@ -377,7 +376,7 @@ function evaluateCandidate(state, player, candidate, context) {
     let deniedOppCp = 0;
     for (let j = 0; j < 5; j++) {
       const c = cells[j];
-      const cp = getControlPoint(c.q, c.r);
+      const cp = getControlPoint(c.q, c.r, state.config.map);
       if (cp && board[idx[j]].owner === opp && sim[idx[j]].owner === player) {
         deniedOppCp += cp.vp;
       }
@@ -404,7 +403,7 @@ function evaluateCandidate(state, player, candidate, context) {
         if (target) {
           const ti = hexIndex(target.q, target.r);
           const tCell = sim[ti];
-          const tCp = getControlPoint(target.q, target.r);
+          const tCp = getControlPoint(target.q, target.r, state.config.map);
           const tBase = getHomeBaseOwner(target.q, target.r);
           const tBastion = config.homeBaseBastion && tBase === opp && tCell.bastion;
           if (tBastion) {
@@ -434,7 +433,7 @@ function evaluateCandidate(state, player, candidate, context) {
         const ci = idx[j];
         if (sim[ci].owner !== player) continue;
         const c = cells[j];
-        const cp = getControlPoint(c.q, c.r);
+        const cp = getControlPoint(c.q, c.r, state.config.map);
         const baseOwner = getHomeBaseOwner(c.q, c.r);
         const threatened = context.oppFrontierMask[ci];
         if (cp) fortifyVal += cp.vp === 2 ? 3.9 : 2.5;
@@ -450,7 +449,7 @@ function evaluateCandidate(state, player, candidate, context) {
       for (const t of envTargets) {
         const ti = hexIndex(t.q, t.r);
         const preT = board[ti];
-        const tCp = getControlPoint(t.q, t.r);
+        const tCp = getControlPoint(t.q, t.r, state.config.map);
         const tBase = getHomeBaseOwner(t.q, t.r);
         const tBastion = config.homeBaseBastion && tBase === opp && preT.bastion;
         if (tBastion) {
@@ -471,13 +470,17 @@ function evaluateCandidate(state, player, candidate, context) {
   }
 
   // Domination bonus
-  const cpsControlled = CONTROL_POINTS.filter((cp) => getCell(sim, cp.q, cp.r).owner === player).length;
+  const cpsControlled = MAPS[state.config.map].points.filter(
+    (cp) => getCell(sim, cp.q, cp.r).owner === player,
+  ).length;
   if (cpsControlled === 3) score += 11.0;
 
   // Late-game VP finish awareness
   const projectedVpGain =
-    CONTROL_POINTS.reduce((acc, cp) => acc + (getCell(sim, cp.q, cp.r).owner === player ? cp.vp : 0), 0) +
-    (cpsControlled === 3 ? 1 : 0);
+    MAPS[state.config.map].points.reduce(
+      (acc, cp) => acc + (getCell(sim, cp.q, cp.r).owner === player ? cp.vp : 0),
+      0,
+    ) + (cpsControlled === 3 ? 1 : 0);
   if (state.vp[player] + projectedVpGain >= config.vpToWin) {
     score += 28;
   }
@@ -494,7 +497,7 @@ function evaluateCandidate(state, player, candidate, context) {
       score -= myNewlyIsolated * 3.0;
     } else if (config.homeBaseBastion) {
       const suppliedBreach = oppBaseCells.filter(
-        (b) => getCell(sim, b.q, b.r).owner === player && mySupplied.has(hexKey(b.q, b.r))
+        (b) => getCell(sim, b.q, b.r).owner === player && mySupplied.has(hexKey(b.q, b.r)),
       ).length;
       if (suppliedBreach < 2) score -= 92;
     }
@@ -507,7 +510,7 @@ function evaluateCandidate(state, player, candidate, context) {
           const k = hexKey(sim[i].q, sim[i].r);
           if (!oppSuppliedAfter.has(k) && context.oppSuppliedBefore.has(k)) {
             newlyCutOff++;
-            if (getControlPoint(sim[i].q, sim[i].r)) score += 4.0;
+            if (getControlPoint(sim[i].q, sim[i].r, state.config.map)) score += 4.0;
           }
         }
       }
@@ -584,6 +587,7 @@ function buildEvalContext(state, player, includePrediction) {
  * Choose a valid 5-hex move for `player` at difficulty `level` ('easy' | 'tactical' | 'predictor').
  */
 export function chooseBotMove(state, player, level = 'tactical', rng = Math.random) {
+  state = playerView(state, player);
   const perClass = level === 'easy' ? 20 : level === 'tactical' ? 28 : 32;
   const candidates = sampleValidCandidates(state, player, perClass, rng);
   if (candidates.length === 0) {
@@ -596,7 +600,7 @@ export function chooseBotMove(state, player, level = 'tactical', rng = Math.rand
     for (const cand of candidates) {
       let sc = rng() * 18;
       for (const c of cand.cells) {
-        const cp = getControlPoint(c.q, c.r);
+        const cp = getControlPoint(c.q, c.r, state.config.map);
         if (cp) sc += cp.vp * 1.4;
         sc += forwardProgress(player, c.r) * 0.14;
       }
@@ -612,7 +616,28 @@ export function chooseBotMove(state, player, level = 'tactical', rng = Math.rand
   const context = buildEvalContext(state, player, isPredictor);
 
   const scored = candidates.map((cand) => {
-    const base = evaluateCandidate(state, player, cand, context);
+    let base = evaluateCandidate(state, player, cand, context);
+    if (state.config.arts) {
+      // Prioritize an unbroken advance once we reach the river line.
+      const distance = (c) => Math.min(...HOME_BASES[getOpponent(player)].map((h) => hexDistance(c, h)));
+      const front = Math.min(...cand.cells.map(distance));
+      base += Math.max(0, 6 - front) * (isPredictor ? 11 : 8);
+      for (const c of cand.cells)
+        if (distance(c) <= 1 && getCell(state.cells, c.q, c.r).owner !== player) base += 6;
+      if (state.art[player].xp[cand.shapeClass] === 1) base += 2;
+    }
+    if (state.config.combos && !state.chain[player].includes(cand.shapeClass)) {
+      base += state.chain[player].length === 2 ? 10 : 1;
+    }
+    if (state.config.siege && state.config.homeBaseBastion) {
+      for (const pos of HOME_BASES[getOpponent(player)]) {
+        if (
+          getCell(state.cells, pos.q, pos.r).bastion &&
+          cand.cells.filter((c) => hexDistance(c, pos) === 1).length >= 2
+        )
+          base += 3;
+      }
+    }
     const jitter = (rng() - 0.5) * (isPredictor ? 1.1 : 0.9);
     return { cand, score: base + jitter, rawScore: base };
   });
@@ -642,4 +667,26 @@ export function chooseBotMove(state, player, level = 'tactical', rng = Math.rand
   }
 
   return scored[0].cand.cells.map((c) => ({ q: c.q, r: c.r }));
+}
+
+export function botOrder(state, side, move) {
+  if (!state.config.generals || state.spent[side]) return false;
+  const view = playerView(state, side);
+  const cells = move.map((c) => getCell(view.cells, c.q, c.r));
+  const enemy = getOpponent(side);
+  switch (state.config['general' + side]) {
+    case 'akira':
+      return cells.some((c) => c.owner === enemy && (c.bastion || c.fortified));
+    case 'tomoe':
+      return state.turn >= 3 && cells.some((c) => c.point || getHomeBaseOwner(c.q, c.r) === side);
+    case 'ren':
+      return (
+        state.turn >= 3 &&
+        MAPS[state.config.map].points.filter(
+          (p) => getCell(view.cells, p.q, p.r).owner === side || cells.some((c) => c.q === p.q && c.r === p.r),
+        ).length >= (state.turn >= 7 ? 1 : 2)
+      );
+    default:
+      return false;
+  }
 }

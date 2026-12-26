@@ -7,18 +7,23 @@
  */
 
 import http from 'node:http';
+import { startTrio, inspect, resolveTrio, suggest, sides } from './trio.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createInitialState, validateMove, autoCompleteMove, resolveTurn } from './engine.js';
+import { Duel } from './match.js';
 
 const PORT = Number(process.env.PORT) || 8080;
-const REVEAL_MS = 1500;
+
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 const MIME_TYPES = {
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.mp3': 'audio/mpeg',
+  '.png': 'image/png',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -76,6 +81,7 @@ function attachWsClient(socket, onMessage, onClose) {
         payloadLen = Number(buf.readBigUInt64BE(2));
         offset = 10;
       }
+      if (!masked || payloadLen > 4096) return socket.destroy();
       const maskLen = masked ? 4 : 0;
       if (buf.length < offset + maskLen + payloadLen) return;
 
@@ -111,142 +117,144 @@ function attachWsClient(socket, onMessage, onClose) {
 
 // --- Authoritative Room & Matchmaking State ---
 const rooms = new Map();
-let quickQueue = null;
+const queues = new Map();
 
 function makeCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
   do {
     code = '';
-    for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
-  } while (rooms.has(code));
+    for (let i = 0; i < 4; i++) code += chars[crypto.randomInt(chars.length)];
+  } while (rooms.has(code) || triples.has(code));
   return code;
 }
 
-function clearRoomTimer(room) {
-  if (room.timer) {
-    clearTimeout(room.timer);
-    room.timer = null;
-  }
+const triples = new Map();
+function sendTrio(room) {
+  for (const [i, c] of room.clients.entries())
+    c.send({
+      type: 'TRIO',
+      code: room.code,
+      player: sides[i],
+      count: room.clients.length,
+      state: room.state,
+      locked: Object.keys(room.moves),
+      deadline: room.deadline,
+    });
 }
-
-function armTurnTimer(room, delayMs) {
-  clearRoomTimer(room);
-  if (!room.state || room.state.phase === 'FINISHED') return;
-  room.timer = setTimeout(() => {
-    if (!room.state || room.state.phase === 'FINISHED') return;
-    if (!room.moves.A) room.moves.A = autoCompleteMove(room.state, 'A', room.partials.A);
-    if (!room.moves.B) room.moves.B = autoCompleteMove(room.state, 'B', room.partials.B);
-    resolveRoomTurn(room);
-  }, delayMs);
+function nextTrio(room, state) {
+  clearTimeout(room.timer);
+  room.state = state;
+  room.moves = {};
+  room.deadline = state.winners.length ? null : Date.now() + 30000;
+  if (room.deadline)
+    room.timer = setTimeout(() => {
+      for (const p of sides) room.moves[p] ??= suggest(state, p);
+      nextTrio(room, resolveTrio(state, room.moves));
+    }, 30000);
+  sendTrio(room);
 }
-
-function startRoomMatch(room, configOverride = null) {
-  if (configOverride) room.config = { ...room.config, ...configOverride };
-  room.state = createInitialState(room.config);
-  room.moves = { A: null, B: null };
-  room.partials = { A: [], B: [] };
-  const turnMs = Math.max(3, Number(room.state.config.turnTimerSec) || 12) * 1000;
-  const deadlineMs = Date.now() + turnMs;
-
-  room.players.A?.send({ type: 'MATCH_START', roomCode: room.code, player: 'A', state: room.state, deadlineMs });
-  room.players.B?.send({ type: 'MATCH_START', roomCode: room.code, player: 'B', state: room.state, deadlineMs });
-  armTurnTimer(room, turnMs + 350);
-}
-
-function resolveRoomTurn(room) {
-  if (!room.moves.A || !room.moves.B || !room.state || room.state.phase === 'FINISHED') return;
-  clearRoomTimer(room);
-
-  const { nextState, events } = resolveTurn(room.state, room.moves.A, room.moves.B);
-  room.state = nextState;
-  room.moves = { A: null, B: null };
-  room.partials = { A: [], B: [] };
-
-  const turnMs = Math.max(3, Number(nextState.config.turnTimerSec) || 12) * 1000;
-  const nextDeadlineMs = nextState.phase !== 'FINISHED' ? Date.now() + REVEAL_MS + turnMs : null;
-
-  const payload = { type: 'TURN_RESOLVED', nextState, events, nextDeadlineMs };
-  room.players.A?.send(payload);
-  room.players.B?.send(payload);
-
-  if (nextState.phase !== 'FINISHED') {
-    armTurnTimer(room, REVEAL_MS + turnMs + 350);
-  }
-}
-
-function handleClientMessage(client, msg) {
-  if (msg.type === 'CREATE_ROOM') {
-    const code = makeCode();
-    const room = { code, config: msg.config || {}, players: { A: client, B: null }, state: null, moves: {}, partials: {}, timer: null };
-    rooms.set(code, room);
-    client.roomCode = code;
-    client.player = 'A';
-    client.send({ type: 'WAITING', roomCode: code, player: 'A', message: `Room ${code} created. Share code with opponent.` });
+function handleTrio(client, msg) {
+  if (!client.triple) {
+    if (client.roomCode || msg.type !== 'TRIO_JOIN') return;
+    let code = String(msg.code || '')
+      .trim()
+      .toUpperCase();
+    if (!code) {
+      do {
+        code = makeCode();
+      } while (triples.has(code));
+      triples.set(code, { code, clients: [], moves: {}, state: null });
+    }
+    const room = triples.get(code);
+    if (!room || room.clients.length === 3) return client.send({ error: 'Комната не найдена или уже заполнена.' });
+    client.triple = room;
+    room.clients.push(client);
+    if (room.clients.length === 3) nextTrio(room, startTrio());
+    else sendTrio(room);
     return;
   }
-
-  if (msg.type === 'JOIN_ROOM') {
-    const code = String(msg.roomCode || '').trim().toUpperCase();
-    const room = rooms.get(code);
-    if (!room) return client.send({ type: 'ERROR', message: `Room ${code} not found.` });
-    if (room.players.B) return client.send({ type: 'ERROR', message: `Room ${code} is full.` });
-    room.players.B = client;
-    client.roomCode = code;
-    client.player = 'B';
-    startRoomMatch(room);
+  const room = client.triple,
+    s = room.state;
+  if (!s || triples.get(room.code) !== room) return;
+  const p = sides[room.clients.indexOf(client)];
+  if (s.winners.length) {
+    if (msg.type === 'TRIO_AGAIN' && p === 'A') nextTrio(room, startTrio());
     return;
   }
+  if (msg.type !== 'TRIO_MOVE' || s.turn !== msg.turn || room.moves[p] || inspect(s, p, msg.move).error) return;
+  room.moves[p] = msg.move.slice();
+  if (sides.every((side) => room.moves[side])) nextTrio(room, resolveTrio(s, room.moves));
+  else sendTrio(room);
+}
 
-  if (msg.type === 'QUICK_MATCH') {
-    if (quickQueue && quickQueue !== client) {
-      const host = quickQueue;
-      quickQueue = null;
-      const code = makeCode();
-      const room = { code, config: host._quickConfig || msg.config || {}, players: { A: host, B: client }, state: null, moves: {}, partials: {}, timer: null };
-      rooms.set(code, room);
-      host.roomCode = code;
-      host.player = 'A';
-      client.roomCode = code;
-      client.player = 'B';
-      startRoomMatch(room);
+function handleClientMessage(c, m) {
+  if (!m || typeof m.type !== 'string') return;
+  if (m.type.startsWith('TRIO_')) return handleTrio(c, m);
+  if (c.triple) return;
+  if (c.roomCode) {
+    const room = rooms.get(c.roomCode);
+    if (!room || room.players[c.player] !== c) return;
+    if (m.type === 'REMATCH' && room.duel?.phase === 'end') {
+      room.again.add(c.player);
+      if (room.again.size === 2) launch(room);
+      else room.players[c.player === 'A' ? 'B' : 'A'].send({ type: 'INVITE' });
+    } else room.duel?.receive(c.player, m);
+    return;
+  }
+  if (!['QUICK_MATCH', 'CREATE_ROOM', 'JOIN_ROOM'].includes(m.type)) return;
+  const quick = m.type === 'QUICK_MATCH';
+  const blitz = m.blitz === true,
+    quickQueue = queues.get(blitz);
+  const join = m.type === 'JOIN_ROOM' || (quick && quickQueue);
+  const code = join ? (quick ? quickQueue.roomCode : String(m.code).trim().toUpperCase()) : makeCode();
+  const general = ['akira', 'tomoe', 'ren'].includes(m.general) ? m.general : 'akira';
+  if (!join) {
+    const map = ['pass', 'valley', 'river'].includes(m.map) ? m.map : 'valley';
+    rooms.set(code, {
+      players: { A: c },
+      config: { blitz, generalA: general, map, fog: m.fog === true },
+      again: new Set(),
+    });
+    c.roomCode = code;
+    c.player = 'A';
+    if (quick) queues.set(blitz, c);
+    c.send({ type: 'WAIT', code });
+    return;
+  }
+  const room = rooms.get(code);
+  if (!room || room.players.B) return c.send({ type: 'MISSING' });
+  if (room.players.A === queues.get(room.config.blitz)) queues.delete(room.config.blitz);
+  c.player = 'B';
+  c.roomCode = code;
+  room.players.B = c;
+  room.config.generalB = general;
+  launch(room);
+}
+function launch(room) {
+  room.again.clear();
+  room.duel = new Duel({ ...room.config, seed: crypto.randomInt(256) }, (p, m) => room.players[p].send(m));
+  room.duel.start();
+}
+function handleClientClose(client) {
+  const trio = client.triple;
+  if (trio && triples.get(trio.code) === trio) {
+    if (!trio.state && trio.clients.length > 1) {
+      trio.clients = trio.clients.filter((c) => c !== client);
+      client.triple = null;
+      sendTrio(trio);
     } else {
-      quickQueue = client;
-      client._quickConfig = msg.config || {};
-      client.send({ type: 'WAITING', message: 'Searching for Quick Match opponent...' });
+      clearTimeout(trio.timer);
+      triples.delete(trio.code);
+      for (const c of trio.clients) if (c !== client) c.send({ error: 'Игрок вышел. Комната закрыта.' });
     }
     return;
   }
-
-  const room = client.roomCode ? rooms.get(client.roomCode) : null;
-  if (!room || !room.state) return;
-
-  if (msg.type === 'PARTIAL_MOVE' && msg.turn === room.state.turn) {
-    room.partials[client.player] = Array.isArray(msg.cells) ? msg.cells : [];
-    return;
-  }
-
-  if (msg.type === 'SUBMIT_MOVE' && msg.turn === room.state.turn && !room.moves[client.player]) {
-    const check = validateMove(room.state, client.player, msg.cells);
-    if (!check.valid) return client.send({ type: 'ERROR', message: check.message });
-    room.moves[client.player] = msg.cells;
-    const other = client.player === 'A' ? room.players.B : room.players.A;
-    other?.send({ type: 'OPPONENT_LOCKED', turn: room.state.turn });
-    if (room.moves.A && room.moves.B) resolveRoomTurn(room);
-    return;
-  }
-
-  if (msg.type === 'REMATCH' && room.players.A && room.players.B) {
-    startRoomMatch(room, msg.config || null);
-  }
-}
-
-function handleClientClose(client) {
-  if (quickQueue === client) quickQueue = null;
+  for (const [k, v] of queues) if (v === client) queues.delete(k);
   if (!client.roomCode) return;
   const room = rooms.get(client.roomCode);
-  if (!room) return;
-  clearRoomTimer(room);
+  if (!room || room.players[client.player] !== client) return;
+  room.duel?.stop();
   const other = client.player === 'A' ? room.players.B : room.players.A;
   other?.send({ type: 'OPPONENT_LEFT' });
   rooms.delete(client.roomCode);
@@ -257,7 +265,12 @@ const server = http.createServer((req, res) => {
   const cleanPath = (req.url || '/').split('?')[0];
   const relPath = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
   const fullPath = path.resolve(ROOT_DIR, relPath);
-  if (!fullPath.startsWith(ROOT_DIR) || relPath.startsWith('server')) {
+  if (cleanPath === '/health') return res.end('ok');
+  if (
+    !/^(?:(?:index|trio)\.html|(?:styles|trio|jam|legends)\.css|(?:app|engine|bot|arts|classifier|match|missions|network|trio-ui|trio|sound|board|words|legends|puzzles)\.js|assets\/[a-zA-Z0-9-]+\.(?:png|mp3|txt|woff2))$/.test(
+      relPath,
+    )
+  ) {
     res.writeHead(403);
     return res.end('Forbidden');
   }
@@ -274,10 +287,13 @@ const server = http.createServer((req, res) => {
 
 server.on('upgrade', (req, socket) => {
   const key = req.headers['sec-websocket-key'];
-  if (!key) return socket.destroy();
-  const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+  if (req.url != '/ws' || !key) return socket.destroy();
+  const accept = crypto
+    .createHash('sha1')
+    .update(key + WS_GUID)
+    .digest('base64');
   socket.write(
-    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
   attachWsClient(socket, handleClientMessage, handleClientClose);
 });

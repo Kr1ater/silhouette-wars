@@ -1,0 +1,480 @@
+#ruleset {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: 0.85em;
+  font-size: 0.95em;
+}
+#ruleset button {
+  position: relative;
+  padding: 0.4em 1.4em;
+  font-weight: 650;
+  min-width: 37%;
+  isolation: isolate;
+  color: var(--dim);
+}
+#ruleset button[aria-pressed='true'] {
+  color: var(--paper);
+}
+#ruleset button:before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #69401912;
+  clip-path: polygon(2% 12%, 31% 4%, 100% 1%, 97% 39%, 100% 95%, 85% 90%, 16% 98%, 0 93%, 4% 72%);
+}
+#ruleset button[aria-pressed='true']:before {
+  background: #23435b;
+}
+#setup-open {
+  margin: 0.5em 0 0.75em;
+  font-size: 0.92em;
+}
+.extras {
+  flex-wrap: wrap;
+  font-size: 0.82em;
+  gap: 0 0.32em;
+}
+.extras button {
+  padding: 0.52em;
+  font-weight: 570;
+}
+#tasks,
+#archive {
+  color: var(--blue);
+}
+#archive:hover,
+#tasks:hover {
+  color: var(--red);
+}
+#tasks:before,
+#archive:before {
+  content: '◆';
+  color: var(--red);
+  font-size: 0.68em;
+}
+#duel-fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  --spread: min(30vw, 38vh);
+  --scale: min(15vw, 19vh);
+}
+.spirit {
+  display: block;
+  aspect-ratio: 1;
+  background: url(assets/spirits.png) 0 center/300% 100% no-repeat;
+  mix-blend-mode: multiply;
+}
+.spirit.SHIELD {
+  background-position: 50% center;
+}
+.spirit.PINCER {
+  background-position: 100% center;
+}
+.echo {
+  position: absolute;
+  top: 76%;
+  left: 50%;
+  width: var(--scale);
+  translate: -50% -50%;
+  text-align: center;
+  transform: translateX(calc(var(--spread) * var(--dir)));
+  --dir: -1;
+  --tone: var(--blue);
+  font-weight: 750;
+  color: var(--tone);
+  font-size: clamp(12px, 1.05vw, 19px);
+}
+.echo.B {
+  --dir: 1;
+  --tone: var(--red);
+}
+.echo .spirit {
+  position: relative;
+  animation: draw-in 0.36s ease-out both;
+}
+.echo.B .spirit {
+  scale: -1 1;
+}
+.echo:before {
+  content: '';
+  position: absolute;
+  inset: -20%;
+  background: radial-gradient(closest-side, #ffefd2 55%, #ffefd2ba 73%, transparent);
+  z-index: -1;
+}
+.echo span {
+  margin: 0.3em auto;
+  display: inline-block;
+  border-block: 1px solid currentColor;
+  padding: 0.18em 1em;
+  text-shadow: 0 0 6px var(--paper);
+}
+.duelling .echo,
+.marching .echo {
+  top: 50%;
+  width: calc(var(--scale) * 1.3);
+  animation: duel 1.65s both;
+  z-index: 1;
+}
+.marching .echo {
+  animation: appear 1.42s both;
+}
+.duelling .echo.victor {
+  animation-name: strike;
+  z-index: 2;
+}
+.duelling .echo:before,
+.marching .echo:before {
+  inset: -30%;
+  background: radial-gradient(closest-side, #ffeaca 56%, #ffeacae8 66%, transparent);
+}
+.duelling .echo span,
+.marching .echo span {
+  font-size: 1.16em;
+  background: var(--paper);
+}
+.spray {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  z-index: 3;
+}
+.spray i {
+  position: absolute;
+  width: var(--dot);
+  height: calc(var(--dot) * 1.65);
+  border-radius: 50%;
+  background: #272119;
+  rotate: var(--spin);
+  animation: scatter 0.56s 0.32s ease-out both;
+}
+.spray i:nth-child(3n) {
+  background: #b12b18;
+}
+.spray i:nth-child(4n) {
+  background: #f9c759;
+}
+.impact .board #hex-board {
+  animation: shake 0.28s 0.32s;
+}
+.impact #victory {
+  animation-delay: 1.25s;
+}
+.finished:not(.impact) #victory {
+  animation-delay: 0.64s;
+}
+.liftme .hex-inner {
+  stroke: #ffdd65 !important;
+  stroke-width: 5 !important;
+  animation: blink 0.7s ease infinite alternate;
+}
+.liftme .hex-poly {
+  stroke: #ae2c1a !important;
+  stroke-width: 4;
+}
+#hint {
+  color: var(--red);
+  border-bottom: 1px solid;
+  padding: 0.24em 0.44em;
+}
+.compact .progress {
+  display: none;
+}
+.quest,
+.award {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  gap: 1em;
+  padding: 0.7em 0.2em;
+  border-bottom: 1px solid var(--rule);
+}
+.quest span,
+.award div {
+  flex: 1;
+}
+.quest b {
+  display: grid;
+  place-items: center;
+  min-width: 2.1em;
+  height: 2.1em;
+  color: var(--paper);
+  background: var(--blue);
+  border-radius: 50%;
+}
+.quest small,
+.award small,
+.sheet small {
+  display: block;
+  font-weight: 450;
+  color: var(--dim);
+}
+#content .spirit {
+  width: 53px;
+  flex-shrink: 0;
+}
+#content .sheet .spirit {
+  width: 85%;
+  margin: 0 auto 0.5em;
+}
+#content .sheets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.6em;
+  text-align: center;
+  font-size: 0.9em;
+}
+#content h3 {
+  margin: 1em 0 0.3em;
+}
+#content .award:not(.won) .spirit,
+#content .glyph:not(.won) {
+  opacity: 0.32;
+  filter: grayscale(1);
+}
+.won {
+  color: var(--red);
+}
+.glyphs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.37em;
+}
+.glyph {
+  text-align: center;
+  border: 1px solid var(--rule);
+  padding: 0.37em;
+}
+.glyph svg {
+  display: block;
+  width: 100%;
+  height: 43px;
+}
+#canvas-slot canvas {
+  display: block;
+  max-height: 58dvh;
+  max-width: 100%;
+  margin: auto;
+  width: auto;
+}
+@keyframes draw-in {
+  from {
+    clip-path: polygon(0 0, 0 0, 0 80%, 0 100%);
+    opacity: 0.2;
+  }
+  to {
+    clip-path: polygon(0 0, 150% 0, 100% 125%, 0 100%);
+    opacity: 1;
+  }
+}
+@keyframes duel {
+  0% {
+    opacity: 0;
+    transform: translateX(calc(var(--dir) * var(--spread))) scale(0.68);
+  }
+  20%,
+  30% {
+    opacity: 1;
+    transform: translateX(calc(var(--dir) * 44%));
+  }
+  53%,
+  100% {
+    opacity: 0;
+    transform: translateX(calc(var(--dir) * 129%)) rotate(calc(var(--dir) * 16deg)) scale(0.65);
+  }
+}
+@keyframes strike {
+  0% {
+    opacity: 0;
+    transform: translateX(calc(var(--dir) * var(--spread))) scale(0.74);
+  }
+  20%,
+  29% {
+    opacity: 1;
+    transform: translateX(calc(var(--dir) * 44%));
+  }
+  55%,
+  70% {
+    opacity: 1;
+    transform: translateX(0) scale(1.09);
+  }
+  96%,
+  100% {
+    opacity: 0;
+    transform: translateY(-13%) scale(1.14);
+  }
+}
+@keyframes appear {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  25%,
+  54% {
+    opacity: 1;
+  }
+}
+@keyframes shake {
+  20% {
+    transform: translate(4px, 1px);
+  }
+  50% {
+    transform: translate(-3px, -2px);
+  }
+  80% {
+    transform: translate(1px, 1px);
+  }
+}
+@keyframes scatter {
+  0% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(var(--reach));
+    opacity: 0;
+  }
+}
+@keyframes blink {
+  to {
+    stroke-opacity: 0.18;
+  }
+}
+@media (max-width: 780px), (max-aspect-ratio: 1/1) {
+  #ruleset {
+    margin-top: 0.4em;
+  }
+  #setup-open {
+    margin: 0.24em 0;
+  }
+  .extras {
+    font-size: 12px;
+  }
+  #duel-fx {
+    --spread: 36vw;
+    --scale: min(21vw, 12vh);
+  }
+  .forming .echo {
+    top: 5%;
+    width: 12vw;
+    max-width: 72px;
+  }
+  .forming .echo span {
+    display: none;
+  }
+  .forming .echo:before {
+    inset: -12%;
+  }
+  .finished .actions button {
+    font-size: 13px;
+    padding: 0.52em;
+  }
+  #content .sheets {
+    font-size: 0.76em;
+  }
+  .glyphs {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  #content .award {
+    font-size: 0.88em;
+  }
+  #content .quest {
+    font-size: 0.9em;
+  }
+  .duelling .echo,
+  .marching .echo {
+    width: 32vw;
+  }
+}
+@media (min-width: 781px) and (min-aspect-ratio: 1/1) and (max-aspect-ratio: 3/2) {
+  #duel-fx {
+    --spread: 33vw;
+    --scale: 13vw;
+  }
+  .forming .echo {
+    top: 83%;
+  }
+  .side {
+    margin-top: 1.9vh;
+  }
+}
+@media (max-height: 635px) and (orientation: landscape) {
+  .forming .echo {
+    top: 77%;
+    width: 10vw;
+  }
+  .forming .echo span {
+    display: none;
+  }
+  #ruleset {
+    margin-top: 0;
+    font-size: 12px;
+  }
+  #setup-open {
+    margin: 0;
+  }
+  .extras {
+    font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .duelling,
+  .marching {
+    display: none;
+  }
+  .impact #victory {
+    animation-delay: 0s;
+  }
+}
+
+.spirit {
+  filter: url(#wash);
+}
+#content .award:not(.won) .spirit {
+  filter: url(#wash) grayscale(1);
+}
+#duel-fx.forming .echo:before {
+  opacity: 0.68;
+}
+.game-stage.compact .side strong {
+  margin-bottom: 0.35em;
+}
+.game-stage.tutorial .progress {
+  display: none;
+}
+.hex-cell .ink-trace {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.65;
+}
+.hex-cell .ink-trace.A {
+  stroke: #b8e4f2;
+}
+.hex-cell .ink-trace.B {
+  stroke: #ffc2ac;
+}
+.hex-cell .ink-trace.paint {
+  stroke-dasharray: 29;
+  animation: paint 0.26s ease-out;
+}
+@keyframes paint {
+  from {
+    stroke-dashoffset: 29;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (min-width: 781px) and (min-aspect-ratio: 1/1) {
+  .forming .echo {
+    top: 79%;
+  }
+}

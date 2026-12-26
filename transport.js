@@ -6,8 +6,8 @@
  *   3. WebSocketTransport        — Authoritative Node.js WebSocket server (Room Code + Quick Match).
  */
 
-import { createInitialState, validateMove, autoCompleteMove, resolveTurn } from './engine.js';
-import { chooseBotMove, BOT_LEVELS } from './bot.js';
+import { createInitialState, validateMove, autoCompleteMove, resolveTurn, turnView, playerView } from './engine.js';
+import { chooseBotMove, BOT_LEVELS, botOrder } from './bot.js';
 
 export const REVEAL_DURATION_MS = 1500;
 
@@ -53,9 +53,10 @@ class BaseTransport {
  * 1. Solo vs AI Transport
  */
 export class SoloAITransport extends BaseTransport {
-  constructor({ botLevel = 'tactical', config = {} } = {}) {
+  constructor({ lesson = false, botLevel = 'tactical', config = {} } = {}) {
     super();
     this.mode = 'solo';
+    this.lesson = lesson;
     this.botLevel = botLevel;
     this.config = { ...config };
     this.localPlayer = 'A';
@@ -77,7 +78,7 @@ export class SoloAITransport extends BaseTransport {
       localPlayer: 'A',
       roomCode: null,
       opponentLabel: `AI · ${botName}`,
-      state: this.state,
+      state: playerView(this.state,this.localPlayer),
     });
     this._startTurnClock();
   }
@@ -97,6 +98,10 @@ export class SoloAITransport extends BaseTransport {
     this._clearTimers();
     if (!this.state || this.state.phase === 'FINISHED') return;
     this.locked = false;
+    if (this.lesson || this.config.untimed) {
+      this.emit('turn_start',{turn:this.state.turn,deadlineMs:null});
+      return;
+    }
     const sec = Math.max(3, Number(this.state.config.turnTimerSec) || 12);
     this._deadlineMs = Date.now() + sec * 1000;
     this.emit('turn_start', { turn: this.state.turn, deadlineMs: this._deadlineMs });
@@ -108,7 +113,7 @@ export class SoloAITransport extends BaseTransport {
     }, sec * 1000);
   }
 
-  submitMove(cells, isAuto = false) {
+  submitMove(cells, isAuto = false, useSkill = false) {
     if (this._destroyed || !this.state || this.state.phase === 'FINISHED' || this.locked) return;
     const check = validateMove(this.state, 'A', cells);
     const finalA = check.valid ? cells : autoCompleteMove(this.state, 'A', cells);
@@ -116,12 +121,14 @@ export class SoloAITransport extends BaseTransport {
     this._clearTimers();
 
     this.emit('player_locked', { player: 'A', auto: isAuto });
-    const moveB = chooseBotMove(this.state, 'B', this.botLevel);
-    const { nextState, events } = resolveTurn(this.state, finalA, moveB);
+    const moveB = this.lesson
+      ? [[1,-5],[2,-5],[3,-5],[2,-4],[1,-4]].map(([q,r])=>({q,r}))
+      : chooseBotMove(this.state, 'B', this.botLevel);
+    const { nextState, events } = resolveTurn(this.state, finalA, moveB, { A: useSkill, B: botOrder(this.state,'B',moveB) });
     this.state = nextState;
     this.partialCells = [];
 
-    this.emit('turn_resolved', { nextState, events });
+    this.emit('turn_resolved', turnView(nextState, events, 'A'));
 
     if (nextState.phase !== 'FINISHED') {
       this._revealTimer = setTimeout(() => {
@@ -193,7 +200,7 @@ export class BroadcastChannelTransport extends BaseTransport {
 
   start() {
     if (typeof BroadcastChannel === 'undefined') {
-      this.emit('status', { type: 'error', message: 'BroadcastChannel is not supported in this browser.' });
+      this.emit('status', { type: 'error', message: 'Этот браузер не поддерживает игру в двух вкладках.' });
       return;
     }
     this.channel = new BroadcastChannel(`silhouette-wars:room:${this.roomCode}`);
@@ -204,12 +211,12 @@ export class BroadcastChannelTransport extends BaseTransport {
 
     this.emit('status', {
       type: 'waiting',
-      message: `Joining local room ${this.roomCode}...`,
+      message: `Подключение к комнате ${this.roomCode}…`,
       roomCode: this.roomCode,
     });
 
     // Probe for an existing host tab
-    this._post({ type: 'HELLO', peerId: this.peerId });
+    this._post({ type: 'HELLO', peerId: this.peerId, general: this.config.generalA });
 
     this._helloTimer = setTimeout(() => {
       if (!this.localPlayer && !this._destroyed) {
@@ -218,7 +225,7 @@ export class BroadcastChannelTransport extends BaseTransport {
         this.state = createInitialState(this.config);
         this.emit('status', {
           type: 'waiting',
-          message: `Room ${this.roomCode} created (You are Player A · Blue). Open a 2nd tab with ?room=${this.roomCode} to join as Player B.`,
+          message: `Комната ${this.roomCode} создана. Откройте вторую вкладку для соперника.`,
           roomCode: this.roomCode,
           localPlayer: 'A',
         });
@@ -235,6 +242,7 @@ export class BroadcastChannelTransport extends BaseTransport {
 
     if (msg.type === 'HELLO') {
       if (this.localPlayer === 'A' && !this.matched) {
+        this.config.generalB = msg.general || 'tomoe';
         // Pair second tab as Player B and start match!
         this.matched = true;
         this.state = createInitialState(this.config);
@@ -250,7 +258,7 @@ export class BroadcastChannelTransport extends BaseTransport {
           type: 'START_MATCH',
           peerId: this.peerId,
           targetPeerId: msg.peerId,
-          state: this.state,
+          state: playerView(this.state,'B'),
           deadlineMs,
         });
 
@@ -259,7 +267,7 @@ export class BroadcastChannelTransport extends BaseTransport {
           localPlayer: 'A',
           roomCode: this.roomCode,
           opponentLabel: 'Tab 2 · Player B',
-          state: this.state,
+          state: playerView(this.state,'A'),
         });
         this._hostStartClock(deadlineMs);
       } else if (this.localPlayer === 'A' && this.matched) {
@@ -270,7 +278,7 @@ export class BroadcastChannelTransport extends BaseTransport {
 
     if (msg.type === 'ROOM_FULL' && msg.targetPeerId === this.peerId) {
       if (this._helloTimer) clearTimeout(this._helloTimer);
-      this.emit('status', { type: 'error', message: `Room ${this.roomCode} already has 2 tabs connected.` });
+      this.emit('status', { type: 'error', message: `В комнате ${this.roomCode} уже два игрока.` });
       return;
     }
 
@@ -287,7 +295,7 @@ export class BroadcastChannelTransport extends BaseTransport {
         localPlayer: 'B',
         roomCode: this.roomCode,
         opponentLabel: 'Tab 1 · Player A',
-        state: this.state,
+        state: playerView(this.state,this.localPlayer),
       });
       this._guestStartClock(msg.deadlineMs);
       return;
@@ -300,6 +308,7 @@ export class BroadcastChannelTransport extends BaseTransport {
 
     if (msg.type === 'SUBMIT_B' && this.localPlayer === 'A' && msg.turn === this.state?.turn) {
       this._hostMoveB = msg.cells;
+      this.orders.B = msg.useSkill === true;
       this.emit('opponent_locked', { turn: msg.turn });
       this._hostTryResolve();
       return;
@@ -329,7 +338,7 @@ export class BroadcastChannelTransport extends BaseTransport {
     }
 
     if (msg.type === 'REMATCH_REQUEST' && this.localPlayer === 'A') {
-      this.requestRematch(msg.config || {});
+      this.requestRematch({});
       return;
     }
 
@@ -338,12 +347,13 @@ export class BroadcastChannelTransport extends BaseTransport {
       this.matched = false;
       this.emit('status', {
         type: 'disconnected',
-        message: 'Opponent tab closed the room. Open another tab with the same room link or return to menu.',
+        message: 'Соперник закрыл вкладку. Вернитесь в меню.',
       });
     }
   }
 
   _hostStartClock(deadlineMs) {
+    this.orders = {};
     this._clearTimers();
     if (!this.state || this.state.phase === 'FINISHED') return;
     this.lockedLocal = false;
@@ -389,7 +399,7 @@ export class BroadcastChannelTransport extends BaseTransport {
     if (!this._hostMoveA || !this._hostMoveB || !this.state || this.state.phase === 'FINISHED') return;
     this._clearTimers();
 
-    const { nextState, events } = resolveTurn(this.state, this._hostMoveA, this._hostMoveB);
+    const { nextState, events } = resolveTurn(this.state, this._hostMoveA, this._hostMoveB, this.orders);
     this.state = nextState;
     this.partialCells = [];
     this.lockedLocal = false;
@@ -402,12 +412,11 @@ export class BroadcastChannelTransport extends BaseTransport {
     this._post({
       type: 'TURN_RESOLVED',
       peerId: this.peerId,
-      nextState,
-      events,
+      ...turnView(nextState, events, 'B'),
       nextDeadlineMs,
     });
 
-    this.emit('turn_resolved', { nextState, events });
+    this.emit('turn_resolved', turnView(nextState, events, 'A'));
 
     if (nextState.phase !== 'FINISHED') {
       this._revealTimer = setTimeout(() => {
@@ -416,7 +425,7 @@ export class BroadcastChannelTransport extends BaseTransport {
     }
   }
 
-  submitMove(cells) {
+  submitMove(cells, isAuto = false, useSkill = false) {
     if (this._destroyed || !this.state || this.state.phase === 'FINISHED' || this.lockedLocal || !this.matched) {
       return;
     }
@@ -426,12 +435,13 @@ export class BroadcastChannelTransport extends BaseTransport {
     this.emit('player_locked', { player: this.localPlayer, auto: false });
 
     if (this.localPlayer === 'A') {
+      this.orders.A = useSkill;
       this._hostMoveA = cells.map((c) => ({ q: c.q, r: c.r }));
       this._post({ type: 'OPPONENT_LOCKED', peerId: this.peerId, turn: this.state.turn });
       this._hostTryResolve();
     } else {
       this._post({
-        type: 'SUBMIT_B',
+        type: 'SUBMIT_B', useSkill,
         peerId: this.peerId,
         turn: this.state.turn,
         cells: cells.map((c) => ({ q: c.q, r: c.r })),
@@ -450,7 +460,7 @@ export class BroadcastChannelTransport extends BaseTransport {
       this._post({
         type: 'START_MATCH',
         peerId: this.peerId,
-        state: this.state,
+        state: playerView(this.state,'B'),
         deadlineMs,
       });
       this.emit('ready', {
@@ -458,7 +468,7 @@ export class BroadcastChannelTransport extends BaseTransport {
         localPlayer: 'A',
         roomCode: this.roomCode,
         opponentLabel: 'Tab 2 · Player B',
-        state: this.state,
+        state: playerView(this.state,this.localPlayer),
       });
       this._hostStartClock(deadlineMs);
     } else {
@@ -513,13 +523,13 @@ export class WebSocketTransport extends BaseTransport {
   }
 
   start() {
-    this.emit('status', { type: 'waiting', message: `Connecting to ${this.url}...` });
+    this.emit('status', { type: 'waiting', message: `Подключение к серверу…` });
     try {
       this.ws = new WebSocket(this.url);
     } catch (err) {
       this.emit('status', {
         type: 'error',
-        message: `Cannot connect to WebSocket server (${this.url}). Run "node server.js" or use 2-Tab Local mode.`,
+        message: 'Сервер недоступен. Попробуйте режим двух вкладок.',
       });
       return;
     }
@@ -537,7 +547,7 @@ export class WebSocketTransport extends BaseTransport {
       if (this._destroyed) return;
       this.emit('status', {
         type: 'error',
-        message: `WebSocket connection failed (${this.url}). Start server with "node server.js" or switch to 2-Tab Local Room.`,
+        message: 'Сервер недоступен. Попробуйте режим двух вкладок.',
       });
     };
 
@@ -545,7 +555,7 @@ export class WebSocketTransport extends BaseTransport {
       if (this._destroyed) return;
       this.emit('status', {
         type: 'disconnected',
-        message: 'Disconnected from game server.',
+        message: 'Связь с сервером потеряна.',
       });
     };
 
@@ -590,7 +600,7 @@ export class WebSocketTransport extends BaseTransport {
 
   _handle(msg) {
     if (msg.type === 'ERROR') {
-      this.emit('status', { type: 'error', message: msg.message || 'Server error.' });
+      this.emit('status', { type: 'error', message: msg.message || 'Ошибка сервера.' });
       return;
     }
     if (msg.type === 'WAITING') {
@@ -600,7 +610,7 @@ export class WebSocketTransport extends BaseTransport {
         type: 'waiting',
         roomCode: this.roomCode,
         localPlayer: this.localPlayer,
-        message: msg.message || `Waiting for opponent in room ${this.roomCode}...`,
+        message: msg.message || `Ожидание соперника в комнате ${this.roomCode}…`,
       });
       return;
     }
@@ -646,18 +656,18 @@ export class WebSocketTransport extends BaseTransport {
     }
     if (msg.type === 'OPPONENT_LEFT') {
       this._clearTimers();
-      this.emit('status', { type: 'disconnected', message: 'Opponent disconnected from room.' });
+      this.emit('status', { type: 'disconnected', message: 'Соперник отключился.' });
     }
   }
 
-  submitMove(cells) {
+  submitMove(cells, isAuto = false, useSkill = false) {
     if (this._destroyed || !this.state || this.state.phase === 'FINISHED' || this.lockedLocal) return;
     const check = validateMove(this.state, this.localPlayer, cells);
     if (!check.valid) return;
     this.lockedLocal = true;
     this.emit('player_locked', { player: this.localPlayer, auto: false });
     this._send({
-      type: 'SUBMIT_MOVE',
+      type: 'SUBMIT_MOVE', useSkill,
       turn: this.state.turn,
       cells: cells.map((c) => ({ q: c.q, r: c.r })),
     });

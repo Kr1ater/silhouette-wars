@@ -1,5 +1,5 @@
 /**
- * ui.js — Thin greybox SVG hexagonal board UI controller for Silhouette Wars.
+ * ui.js — SVG hexagonal board UI controller for Silhouette Wars.
  * Strictly separated from pure game logic (engine.js / classifier.js / bot.js / simulator.js / transport.js).
  */
 
@@ -9,7 +9,8 @@ import {
   DEFAULT_CONFIG,
   inBounds,
   getCell,
-  getControlPoint,
+  GENERALS,
+  MAPS,
   getHomeBaseOwner,
   getOpponent,
   countOwnedTiles,
@@ -25,6 +26,10 @@ import {
 } from './transport.js';
 import { runSimulationsAsync } from './simulator.js';
 
+import { bindModes, changeMode, options, lessons, endBattle, specialEvents, provinces } from './modes.js';
+const byId = (id) => document.getElementById(id);
+let stage = null;
+let armed = false;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const HEX_SIZE = 32; // center-to-vertex spacing for pointy-top hexes
 const SQRT3 = Math.sqrt(3);
@@ -35,13 +40,11 @@ const el = {
   gameStage: document.getElementById('game-stage'),
   hudCenter: document.getElementById('hud-center'),
   btnMenu: document.getElementById('btn-menu'),
-  btnToggleDev: document.getElementById('btn-toggle-dev'),
-  btnCloseDev: document.getElementById('btn-close-dev'),
   devPanel: document.getElementById('dev-panel'),
 
+  rules: document.getElementById('rules'),
   // Menu
   btnPlayAi: document.getElementById('btn-play-ai'),
-  btnOpenSim: document.getElementById('btn-open-sim'),
   inputRoomCode: document.getElementById('input-room-code'),
   btnRoomJoin: document.getElementById('btn-room-join'),
   btnQuickMatch: document.getElementById('btn-quick-match'),
@@ -112,6 +115,7 @@ let turnDeadlineMs = 0;
 let timerRafId = null;
 let revealTimeoutId = null;
 let simRunning = false;
+let lastSummary = '';
 
 let isPointerDown = false;
 let pointerPaintMode = 'add';
@@ -121,8 +125,12 @@ const hexNodes = [];
 
 function readDevConfig() {
   return {
-    turnTimerSec: Math.max(3, Math.min(60, Number(el.paramTimer.value) || DEFAULT_CONFIG.turnTimerSec)),
-    vpToWin: Math.max(4, Math.min(30, Number(el.paramVp.value) || DEFAULT_CONFIG.vpToWin)),
+    ...options(),
+    turnTimerSec: Math.max(
+      3,
+      Math.min(60, Math.round(Number(el.paramTimer.value)) || DEFAULT_CONFIG.turnTimerSec),
+    ),
+    vpToWin: Math.max(4, Math.min(30, Math.round(Number(el.paramVp.value)) || DEFAULT_CONFIG.vpToWin)),
     enableSupplyCutoff: el.paramSupply.checked,
     enableClassPassives: el.paramPassives.checked,
     fortifyBlocksNonSpear: el.paramFortify.checked,
@@ -152,13 +160,28 @@ function createSvgEl(tag, attrs = {}) {
   return node;
 }
 
-// --- Build 61-Hex SVG Board Once ---
+// --- Build 91-Hex SVG Board Once ---
 function initHexBoardSVG() {
   el.hexBoard.replaceChildren();
   hexNodes.length = 0;
 
-  const outerPts = pointyHexPoints(HEX_SIZE - 2.2);
-  const innerPts = pointyHexPoints(HEX_SIZE - 7.5);
+  const outerPts = pointyHexPoints(HEX_SIZE - 1.8);
+  const innerPts = pointyHexPoints(HEX_SIZE - 6);
+  const gradients = createSvgEl('defs');
+  for (const [id, top, bottom] of [
+    ['neutral', '#fff6db', '#ebd8b7'],
+    ['gold', '#ffe8a3', '#dca653'],
+    ['blue', '#437591', '#193b58'],
+    ['red', '#ce5234', '#892519'],
+  ]) {
+    const gradient = createSvgEl('linearGradient', { id, x2: '0%', y2: '100%' });
+    gradient.append(
+      createSvgEl('stop', { offset: 0, 'stop-color': top }),
+      createSvgEl('stop', { offset: 1, 'stop-color': bottom }),
+    );
+    gradients.append(gradient);
+  }
+  el.hexBoard.append(gradients);
 
   for (const h of BOARD_HEXES) {
     const { x, y } = hexToPixel(h.q, h.r);
@@ -179,7 +202,9 @@ function initHexBoardSVG() {
     const titleEl = createSvgEl('title');
     titleEl.textContent = `(${h.q}, ${h.r})`;
 
-    g.append(titleEl, poly, inner, topTxt, centerTxt, botTxt);
+    const marker = createSvgEl('use', { x: -12, y: -12, width: 24, height: 24 });
+    const depth = createSvgEl('polygon', { class: 'depth', points: outerPts, transform: 'translate(0 2.4)' });
+    g.append(titleEl, depth, poly, inner, marker, topTxt, centerTxt, botTxt);
 
     g.addEventListener('pointerdown', (ev) => {
       if (ev.button === 2) {
@@ -202,7 +227,7 @@ function initHexBoardSVG() {
     });
 
     el.hexBoard.appendChild(g);
-    hexNodes.push({ g, topTxt, centerTxt, botTxt, titleEl, q: h.q, r: h.r });
+    hexNodes.push({ g, marker, topTxt, centerTxt, botTxt, titleEl, q: h.q, r: h.r });
   }
 
   // Smooth mouse & touch drag painting using exact hex polygon hit-testing
@@ -241,8 +266,18 @@ function addHex(q, r) {
   if (selectedCells.length >= 5) return;
   const cell = getCell(gameState.cells, q, r);
   if (!cell) return;
+  if (transport.lesson && !lessons[gameState.turn - 1].cells.some(([x, y]) => q === x && r === y)) {
+    el.validityMsg.textContent = 'Для обучения выберите подсвеченные клетки.';
+    return;
+  }
+  if (cell.blocked) {
+    el.validityMsg.textContent =
+      cell.terrain === 'mountain' ? 'Горы непроходимы. Обойдите их.' : 'Чтобы перейти реку, найдите мост.';
+    el.validityMsg.className = 'validity-msg err';
+    return;
+  }
   if (cell.crater) {
-    el.validityMsg.textContent = `Hex (${q},${r}) is a CRATER — blocked this turn!`;
+    el.validityMsg.textContent = 'Кратер закрыт до следующего хода.';
     el.validityMsg.className = 'validity-msg err';
     return;
   }
@@ -271,7 +306,7 @@ function lockInMove() {
   if (!canEditSelection() || !transport) return;
   const check = validateMove(gameState, localPlayer, selectedCells);
   if (!check.valid) return;
-  transport.submitMove(selectedCells);
+  transport.submitMove(selectedCells, false, armed);
 }
 
 // --- Rendering ---
@@ -281,33 +316,37 @@ function renderHUD() {
   const tilesA = countOwnedTiles(gameState.cells, 'A');
   const tilesB = countOwnedTiles(gameState.cells, 'B');
 
-  el.labelA.textContent = localPlayer === 'A' ? 'YOU (A)' : opponentLabel;
-  el.labelB.textContent = localPlayer === 'B' ? 'YOU (B)' : opponentLabel;
-  el.scoreA.classList.toggle('is-you', localPlayer === 'A');
-  el.scoreB.classList.toggle('is-you', localPlayer === 'B');
-
-  el.vpA.textContent = `${gameState.vp.A} / ${cfg.vpToWin}`;
-  el.vpB.textContent = `${gameState.vp.B} / ${cfg.vpToWin}`;
-  el.tilesA.textContent = `${tilesA} hex`;
-  el.tilesB.textContent = `${tilesB} hex`;
-
-  el.turnLabel.textContent =
-    gameState.turn > cfg.maxTurns
-      ? `SUDDEN DEATH · T${gameState.turn}`
-      : `Turn ${gameState.turn} / ${cfg.maxTurns}`;
-
+  const last = gameState.history.at(-1);
+  for (const side of ['A', 'B']) {
+    const score = el['score' + side];
+    const tiles = side === 'A' ? tilesA : tilesB;
+    el['label' + side].textContent = localPlayer === side ? 'Вы' : opponentLabel;
+    el['vp' + side].textContent = `${gameState.vp[side]} / ${cfg.vpToWin}`;
+    el['tiles' + side].textContent =
+      cfg.fog && side !== localPlayer && !gameState.winner ? 'Под туманом' : `Клетки · ${tiles}`;
+    score.style.setProperty('--points', Math.min(100, (gameState.vp[side] * 100) / cfg.vpToWin) + '%');
+    score.title = cfg.generals ? GENERALS[cfg['general' + side]].name : '';
+    const gain = document.getElementById('gain-' + side.toLowerCase());
+    gain.textContent = last ? `${CLASS_META[last['class' + side]].ru}  +${last.vpGained[side]}` : '';
+  }
+  const turn = revealEvents?.turn ?? gameState.turn;
+  el.turnLabel.textContent = turn > cfg.maxTurns ? 'Доп. ход' : `Ход ${turn} / ${cfg.maxTurns}`;
+  if (isRevealing || gameState.phase === 'FINISHED') {
+    el.timerFill.style.width = '0%';
+    el.timerText.textContent = '—';
+  }
   el.phaseBadge.className = 'phase-badge';
   if (isRevealing) {
-    el.phaseBadge.textContent = 'REVEAL';
+    el.phaseBadge.textContent = 'Итог хода';
     el.phaseBadge.classList.add('revealing');
   } else if (gameState.phase === 'FINISHED') {
-    el.phaseBadge.textContent = 'FINISHED';
+    el.phaseBadge.textContent = 'Бой окончен';
     el.phaseBadge.classList.add('finished');
   } else if (isLockedIn) {
-    el.phaseBadge.textContent = opponentLocked ? 'RESOLVING' : 'LOCKED IN';
+    el.phaseBadge.textContent = opponentLocked ? 'Итог хода' : 'Ожидание';
     el.phaseBadge.classList.add('locked');
   } else {
-    el.phaseBadge.textContent = opponentLocked ? 'OPP READY' : 'PLANNING';
+    el.phaseBadge.textContent = opponentLocked ? 'Враг готов' : 'Выбор фигуры';
   }
 }
 
@@ -317,13 +356,10 @@ function renderBoardAndControls() {
   const opp = getOpponent(localPlayer);
   const board = gameState.cells;
 
-  const preview = previewClassification(
-    selectedCells,
-    inBounds,
-    (q, r) => Boolean(getCell(board, q, r)?.crater)
+  const preview = previewClassification(selectedCells, inBounds, (q, r) =>
+    Boolean(getCell(board, q, r)?.crater || getCell(board, q, r)?.blocked),
   );
-  const validation =
-    selectedCells.length === 5 ? validateMove(gameState, localPlayer, selectedCells) : null;
+  const validation = selectedCells.length === 5 ? validateMove(gameState, localPlayer, selectedCells) : null;
 
   const passivePreview =
     !isRevealing && preview.ready && preview.shapeClass
@@ -362,15 +398,25 @@ function renderBoardAndControls() {
     }
   }
 
-  // Update all 61 SVG hexes
+  // Update all 91 SVG hexes
   for (let i = 0; i < board.length; i++) {
     const cell = board[i];
     const node = hexNodes[i];
     const k = hexKey(cell.q, cell.r);
-    const cp = getControlPoint(cell.q, cell.r);
+    const cp = cell.point;
     const home = getHomeBaseOwner(cell.q, cell.r);
 
     const classes = ['hex-cell'];
+    if (cell.terrain) classes.push(cell.terrain);
+    if (cell.hidden) classes.push('fogged');
+    if (cp) classes.push('objective');
+    if (
+      transport.lesson &&
+      canEditSelection() &&
+      !selSet.has(k) &&
+      lessons[gameState.turn - 1].cells.some(([q, r]) => q === cell.q && r === cell.r)
+    )
+      classes.push('target');
     if (cell.crater) classes.push('crater');
     else if (cell.owner === 'A') classes.push('owner-A');
     else if (cell.owner === 'B') classes.push('owner-B');
@@ -399,119 +445,124 @@ function renderBoardAndControls() {
 
     node.g.setAttribute('class', classes.join(' '));
 
-    // Top marker: Home Base Bastion or Fortified
-    node.topTxt.textContent = '';
-    node.topTxt.setAttribute('class', 'hex-text hex-top');
-    if (home) {
-      const cracked = gameState.config.homeBaseBastion && cell.owner === home && !cell.bastion;
-      node.topTxt.textContent = cracked ? '⌂!' : '⌂';
-      node.topTxt.setAttribute(
-        'class',
-        `hex-text hex-top ${cracked ? 'fill-cracked' : `fill-home-${home}`}`
-      );
-    } else if (cell.fortified) {
-      node.topTxt.textContent = '⛨';
-      node.topTxt.setAttribute('class', 'hex-text hex-top fill-fort');
+    const cracked = home && gameState.config.homeBaseBastion && cell.owner === home && !cell.bastion;
+    const icon = cp ? cp.type.toLowerCase() : home ? 'keep' : cell.terrain || (cell.fortified ? 'armor' : null);
+    if (icon && !cell.crater) node.marker.setAttribute('href', '#' + icon);
+    else node.marker.removeAttribute('href');
+    node.marker.setAttribute('y', cp ? -19 : -12);
+    node.topTxt.textContent = cracked ? '!' : '';
+    node.centerTxt.textContent = cell.crater ? '×' : !icon && !pType ? '·' : '';
+    node.botTxt.textContent = cp && !cell.crater ? '+' + cp.vp : '';
+    if (cell.isolatedTurns) node.topTxt.textContent = '!';
+    if (cell.hidden && !icon) node.centerTxt.textContent = '?';
+    if (!cell.crater && !cp && !home && !cell.fortified) {
+      if (pType === 'PIERCE') node.centerTxt.textContent = '↟';
+      if (pType === 'ENVELOP') node.centerTxt.textContent = '◎';
     }
 
-    // Center marker: Crater X, Control Point, or passive icon
-    node.centerTxt.textContent = '';
-    node.centerTxt.setAttribute('class', 'hex-text hex-center');
-    if (cell.crater) {
-      node.centerTxt.textContent = '✕';
-      node.centerTxt.setAttribute('class', 'hex-text hex-center crater-x');
-    } else if (cp) {
-      node.centerTxt.textContent = cp.label;
-      node.centerTxt.setAttribute('class', 'hex-text hex-center cp');
-    } else if (isRevealing && revPassive.has(k)) {
-      node.centerTxt.textContent = revPassive.get(k);
-    } else if (!isRevealing && pType === 'PIERCE') {
-      node.centerTxt.textContent = '⚡';
-      node.centerTxt.setAttribute('class', 'hex-text hex-center pierce');
-    } else if (!isRevealing && pType === 'ENVELOP') {
-      node.centerTxt.textContent = '◎';
-      node.centerTxt.setAttribute('class', 'hex-text hex-center envelop');
-    }
-
-    // Bottom marker: Isolated, Fortified on Home Base, or Passive badge on CP
-    node.botTxt.textContent = '';
-    node.botTxt.setAttribute('class', 'hex-text hex-bot');
-    if (cell.isolatedTurns > 0) {
-      node.botTxt.textContent = 'ISO';
-      node.botTxt.setAttribute('class', 'hex-text hex-bot fill-iso');
-    } else if (home && cell.fortified) {
-      node.botTxt.textContent = '⛨';
-      node.botTxt.setAttribute('class', 'hex-text hex-bot fill-fort');
-    } else if (!isRevealing && pType && cp) {
-      node.botTxt.textContent = pType === 'PIERCE' ? '⚡' : pType === 'ENVELOP' ? '◎' : '⛨';
-      node.botTxt.setAttribute(
-        'class',
-        `hex-text hex-bot ${pType === 'PIERCE' ? 'fill-pierce' : pType === 'ENVELOP' ? 'fill-envelop' : 'fill-shield'}`
-      );
-    }
-
-    // Tooltip
     const tags = [`(${cell.q}, ${cell.r})`];
-    if (home) tags.push(`Base ${home}${cell.bastion ? ' · Bastion' : ''}`);
-    if (cp) tags.push(`${cp.type} +${cp.vp} VP`);
-    if (cell.fortified) tags.push('FORTIFIED');
-    if (cell.isolatedTurns > 0) tags.push('ISOLATED 1/2');
-    if (cell.crater) tags.push('CRATER');
+    if (cell.terrain) tags.push({ mountain: 'Горы', river: 'Река', bridge: 'Мост' }[cell.terrain]);
+    if (cell.hidden) tags.push('Туман войны');
+    if (cell.owner) tags.push(cell.owner === localPlayer ? 'Ваша клетка' : 'Клетка противника');
+    if (home) tags.push(`База ${home}${cell.bastion ? ' · Бастион' : cracked ? ' · Защита снята' : ''}`);
+    if (cp) tags.push(`${cp.type === 'CROWN' ? 'Корона' : 'Маяк'} +${cp.vp}`);
+    if (cell.fortified) tags.push('Укрепление');
+    if (cell.isolatedTurns > 0) tags.push('Изоляция 1/2');
+    if (cell.crater) tags.push('Кратер');
     node.titleEl.textContent = tags.join(' · ');
+    node.g.setAttribute('aria-label', node.titleEl.textContent);
   }
 
-  // Update Classifier HUD & Action Controls
-  el.cellCountBadge.textContent = `${selectedCells.length} / 5`;
-
-  if (preview.ready && preview.shapeClass) {
-    const meta = CLASS_META[preview.shapeClass];
-    el.liveClassBadge.className = `live-class-badge cls-${preview.shapeClass.toLowerCase()}`;
-    const letterStr = preview.shapeName ? ` · ${preview.shapeName}` : preview.confirmed ? ' (LOCKED)' : '?';
-    el.liveClassBadge.textContent = `${meta.name} (${meta.ru})${letterStr}`;
-
-    let triText = `Beats ${meta.beats} · Loses to ${meta.losesTo}`;
-    if (!preview.confirmed && preview.possibleClasses.length > 1) {
-      triText += ` | Can form: ${preview.possibleClasses.join('/')}`;
-    }
-    el.triangleHint.textContent = triText;
-  } else {
-    el.liveClassBadge.className = 'live-class-badge cls-none';
-    el.liveClassBadge.textContent =
-      selectedCells.length >= 3 && !preview.connected ? 'DISCONNECTED' : 'NO SHAPE';
-    el.triangleHint.textContent = 'SPEAR > SHIELD > PINCER > SPEAR';
-  }
-
-  if (gameState.phase === 'FINISHED') {
-    el.validityMsg.textContent = 'Match finished. Start a rematch or tweak Dev params.';
-    el.validityMsg.className = 'validity-msg ok';
+  const count = selectedCells.length;
+  const finished = gameState.phase === 'FINISHED';
+  const meta = CLASS_META[preview.shapeClass];
+  el.cellCountBadge.textContent = `${count} / 5`;
+  el.liveClassBadge.textContent = meta
+    ? meta.ru + (preview.confirmed ? '' : '?')
+    : count > 1 && !preview.connected
+      ? 'Разрыв'
+      : 'Ваша фигура';
+  el.triangleHint.textContent = meta
+    ? `Сильнее, чем ${CLASS_META[meta.beats].ru.toLowerCase()} · Угроза — ${CLASS_META[meta.losesTo].ru.toLowerCase()}`
+    : 'Копьё → Щит → Клещи → Копьё';
+  el.validityMsg.className = 'validity-msg';
+  if (finished) {
+    el.validityMsg.textContent = 'Бой окончен';
   } else if (isRevealing) {
-    el.validityMsg.textContent = 'Resolving simultaneous turn...';
-    el.validityMsg.className = 'validity-msg';
+    el.validityMsg.textContent = 'Фигуры раскрыты';
   } else if (isLockedIn) {
-    el.validityMsg.textContent = 'Move locked in! Waiting for opponent...';
-    el.validityMsg.className = 'validity-msg ok';
-  } else if (selectedCells.length < 5) {
-    if (selectedCells.length > 1 && !preview.connected) {
-      el.validityMsg.textContent = 'Hexes must form a single connected silhouette.';
-      el.validityMsg.className = 'validity-msg err';
-    } else {
-      el.validityMsg.textContent = `Paint ${5 - selectedCells.length} more hex${5 - selectedCells.length === 1 ? '' : 'es'} anchored to your territory.`;
-      el.validityMsg.className = 'validity-msg';
-    }
-  } else if (validation && !validation.valid) {
-    el.validityMsg.textContent = validation.message;
-    el.validityMsg.className = 'validity-msg err';
+    el.validityMsg.textContent = 'Ход принят. Ждём соперника…';
+  } else if (count > 1 && !preview.connected) {
+    el.validityMsg.textContent = 'Соедините все клетки в одну фигуру.';
+    el.validityMsg.classList.add('err');
+  } else if (count < 5) {
+    el.validityMsg.textContent = count
+      ? `Осталось выбрать клеток — ${5 - count}`
+      : 'Выберите 5 связанных клеток рядом со своей территорией.';
+  } else if (!validation.valid) {
+    el.validityMsg.textContent = 'Коснитесь своей территории хотя бы одной клеткой.';
+    el.validityMsg.classList.add('err');
   } else {
-    el.validityMsg.textContent = 'Valid hex silhouette ready — press Lock In (Enter / Space).';
-    el.validityMsg.className = 'validity-msg ok';
+    el.validityMsg.textContent = 'Фигура готова. Подтвердите ход.';
+    el.validityMsg.classList.add('ok');
   }
 
-  el.passivePreviewMsg.textContent = passivePreview.summary || '';
+  el.passivePreviewMsg.textContent = '';
+  if (passivePreview.summary && preview.confirmed && !isLockedIn && !validation?.reason) {
+    const targets = passivePreview.cells.length;
+    const hits = selectedCells.filter((c) => getCell(board, c.q, c.r).owner === opp).length;
+    el.passivePreviewMsg.textContent = {
+      SPEAR: targets
+        ? hits >= 2
+          ? 'Возможен прорыв у острия'
+          : 'Прорыв при победе в столкновении'
+        : 'У острия нет цели для прорыва',
+      PINCER: targets ? `Охват · дополнительных клеток — ${targets}` : 'Для охвата окружите клетку с 4 сторон',
+      SHIELD: 'Укрепление на следующий ход',
+    }[preview.shapeClass];
+  }
 
+  el.btnLockIn.hidden = el.btnClear.hidden = finished;
+  el.gameStage.classList.toggle('finished', finished);
   const canLock = Boolean(canEditSelection() && validation && validation.valid);
   el.btnLockIn.disabled = !canLock;
   el.btnClear.disabled = !canEditSelection() || selectedCells.length === 0;
-  el.btnRematch.hidden = gameState.phase !== 'FINISHED';
+  el.btnRematch.hidden = !finished;
+  el.btnRematch.textContent = stage !== null || transport.lesson ? 'Повторить' : 'Ещё бой';
+  byId('next-stage').hidden = !(
+    finished &&
+    stage !== null &&
+    gameState.winner === localPlayer &&
+    stage < provinces.length - 1
+  );
+  document.querySelector('.actions [data-review]').hidden = !finished || !!transport.lesson;
+  const cfg = gameState.config;
+  const chain = gameState.chain[localPlayer];
+  const skill = GENERALS[cfg['general' + localPlayer]];
+  const spent = gameState.spent[localPlayer];
+  byId('tactical-bar').hidden = finished || (!cfg.combos && !cfg.generals);
+  byId('chain').hidden = !cfg.combos;
+  byId('chain').textContent =
+    chain.length === 2
+      ? '+2 за ' +
+        { SPEAR: 'копьё', SHIELD: 'щит', PINCER: 'клещи' }[Object.keys(CLASS_META).find((k) => !chain.includes(k))]
+      : chain.length
+        ? 'Серия 1/3 · ' + CLASS_META[chain[0]].ru
+        : 'Серия 0/3 · +2 очка';
+  byId('skill').hidden = !cfg.generals;
+  byId('skill').disabled = spent || !canEditSelection();
+  byId('skill').setAttribute('aria-pressed', String(armed && !spent));
+  byId('skill').textContent = (spent ? '✓ ' : armed ? 'Отменить · ' : skill.name + ' · ') + skill.skill;
+  byId('skill').title = skill.detail;
+  if (armed && canEditSelection()) {
+    el.passivePreviewMsg.textContent = {
+      akira: 'Игнорирует броню и бастионы',
+      tomoe: 'Укрепляет фигуру и чинит базу',
+      ren: '+1 за каждую занятую точку',
+    }[cfg['general' + localPlayer]];
+  }
+  if (transport.lesson && canEditSelection() && count < 5)
+    el.validityMsg.textContent = 'Выберите отмеченные клетки и подтвердите ход.';
 }
 
 // --- Turn Timer Animation Loop ---
@@ -522,6 +573,12 @@ function stopTimerLoop() {
 
 function startTimerLoop(deadlineMs) {
   stopTimerLoop();
+  if (deadlineMs === null) {
+    el.timerFill.style.width = '100%';
+    el.timerFill.classList.remove('low');
+    el.timerText.textContent = '∞';
+    return;
+  }
   turnDeadlineMs = deadlineMs;
   const totalMs = Math.max(3000, (gameState?.config?.turnTimerSec || 12) * 1000);
 
@@ -535,7 +592,7 @@ function startTimerLoop(deadlineMs) {
     const pct = Math.min(100, (leftMs / totalMs) * 100);
     el.timerFill.style.width = `${pct}%`;
     el.timerFill.classList.toggle('low', leftMs <= 3500);
-    el.timerText.textContent = `${(leftMs / 1000).toFixed(1)}s`;
+    el.timerText.textContent = `${(leftMs / 1000).toFixed(1)} с`;
     if (leftMs > 0) timerRafId = requestAnimationFrame(tick);
   };
   timerRafId = requestAnimationFrame(tick);
@@ -551,43 +608,24 @@ function appendTurnLog(events) {
 
   const head = document.createElement('div');
   head.className = 'log-head';
-  const clashStr =
-    events.overlap.length === 0
-      ? 'No Clash'
-      : events.clashWinner === 'MIRROR'
-        ? `Mirror (${events.overlap.length} ov, ${events.cratersCreated.length} crater)`
-        : `${events.clashWinner} WON clash (${events.overlap.length} ov)`;
-  head.textContent = `T${events.turn}: A ${events.classA}(${events.shapeNameA}) vs B ${events.classB}(${events.shapeNameB})`;
-
-  const line2 = document.createElement('div');
-  line2.className = 'log-meta';
-  line2.textContent = `${clashStr} · VP +${events.vpGained.A}/+${events.vpGained.B} (Total ${events.vpTotal.A}:${events.vpTotal.B})`;
-
-  const line3 = document.createElement('div');
-  line3.className = 'log-meta';
-  const parts = [];
-  const pCount = events.passives.pierce.A.length + events.passives.pierce.B.length;
-  const fCount = events.passives.fortify.A.length + events.passives.fortify.B.length;
-  const eCount = events.passives.envelop.A.length + events.passives.envelop.B.length;
-  const isoCount = events.supply.isolated.A.length + events.supply.isolated.B.length;
-  const neuCount = events.supply.neutralized.A.length + events.supply.neutralized.B.length;
-  const crkCount = (events.bastionCracked?.A.length || 0) + (events.bastionCracked?.B.length || 0);
-  if (pCount) parts.push(`Pierce:${events.passives.pierce.A.length}/${events.passives.pierce.B.length}`);
-  if (fCount) parts.push(`Fortify:${events.passives.fortify.A.length}/${events.passives.fortify.B.length}`);
-  if (eCount) parts.push(`Envelop:${events.passives.envelop.A.length}/${events.passives.envelop.B.length}`);
-  if (crkCount) parts.push(`BastionCrk:${events.bastionCracked.A.length}/${events.bastionCracked.B.length}`);
-  if (isoCount || neuCount) parts.push(`CutOff:${isoCount}iso/${neuCount}neu`);
-  if (events.autoCompleted.A || events.autoCompleted.B) parts.push('AutoFill');
-  line3.textContent = parts.length ? parts.join(' | ') : 'Standard territorial exchange';
-
-  item.append(head, line2, line3);
-  if (events.winner) {
-    const winLine = document.createElement('div');
-    winLine.className = 'metric-good';
-    winLine.textContent = `WINNER: ${events.winner} (${events.winReason})`;
-    item.appendChild(winLine);
+  head.textContent = `Ход ${events.turn} · ${formatRevealSummary(events)}`;
+  const line = document.createElement('div');
+  line.className = 'log-meta';
+  const parts = [`Счёт ${events.vpTotal.A} : ${events.vpTotal.B}`];
+  for (const [name, data] of [
+    ['Прорыв', events.passives.pierce],
+    ['Укрепление', events.passives.fortify],
+    ['Охват', events.passives.envelop],
+    ['Пробой базы', events.bastionCracked],
+    ['Изоляция', events.supply.isolated],
+    ['Потеря клеток', events.supply.neutralized],
+  ]) {
+    if (data.A.length || data.B.length) parts.push(`${name} ${data.A.length}/${data.B.length}`);
   }
-
+  if (specialEvents(events)) parts.push(specialEvents(events));
+  if (events.autoCompleted.A || events.autoCompleted.B) parts.push('Автоход');
+  line.textContent = parts.join(' · ');
+  item.append(head, line);
   el.turnLog.prepend(item);
 }
 
@@ -595,32 +633,33 @@ function clearTurnLog() {
   el.turnLog.replaceChildren();
   const empty = document.createElement('div');
   empty.className = 'log-empty';
-  empty.textContent = 'No turns resolved yet.';
+  empty.textContent = 'Пока нет завершённых ходов.';
   el.turnLog.appendChild(empty);
 }
 
 function formatRevealSummary(events) {
-  const clashPart =
-    events.overlap.length === 0
-      ? 'No overlap'
-      : events.clashWinner === 'MIRROR'
-        ? `MIRROR CLASH (${events.overlap.length} overlap · ${events.cratersCreated.length} crater${events.cratersCreated.length === 1 ? '' : 's'})`
-        : `${events.clashWinner === 'A' ? 'BLUE (A)' : 'RED (B)'} WINS CLASH (${events.classA} vs ${events.classB})`;
-
-  const extra = [];
-  if (events.passives.pierce.A.length || events.passives.pierce.B.length) extra.push('⚡Pierce');
-  if (events.passives.envelop.A.length || events.passives.envelop.B.length) extra.push('◎Envelop');
-  if (events.passives.fortify.A.length || events.passives.fortify.B.length) extra.push('⛨Fortify');
-  if ((events.bastionCracked?.A.length || 0) + (events.bastionCracked?.B.length || 0) > 0) extra.push('⌂Bastion Cracked');
-
-  return `T${events.turn} REVEAL: A=${events.classA}(${events.shapeNameA}) vs B=${events.classB}(${events.shapeNameB}) · ${clashPart}${extra.length ? ' · ' + extra.join(' ') : ''} · VP +${events.vpGained.A}/+${events.vpGained.B}`;
+  const clash = !events.overlap.length
+    ? 'Без столкновения'
+    : events.clashWinner === 'MIRROR'
+      ? `Равные классы · кратеров ${events.cratersCreated.length}`
+      : events.clashWinner === localPlayer
+        ? 'Вы выиграли столкновение'
+        : 'Столкновение за соперником';
+  return `${CLASS_META[events.classA].ru} +${events.vpGained.A} · ${clash} · ${CLASS_META[events.classB].ru} +${events.vpGained.B}`;
 }
 
 function formatWinBanner(state) {
-  if (state.winner === 'DRAW') return `MATCH DRAW (${state.winReason}) — VP ${state.vp.A}:${state.vp.B}`;
-  const isYou = state.winner === localPlayer;
-  const sideName = state.winner === 'A' ? 'Player A (Blue)' : 'Player B (Red)';
-  return `${isYou ? 'VICTORY!' : 'DEFEAT'} · ${sideName} wins via ${state.winReason} (VP ${state.vp.A}:${state.vp.B})`;
+  const title = state.winner === 'DRAW' ? 'Ничья' : state.winner === localPlayer ? 'Победа!' : 'Поражение';
+  const reason = {
+    BASE_BREACH: 'Захват базы',
+    VP_TARGET: 'Цель по очкам',
+    TURN_LIMIT_VP: 'По очкам',
+    TURN_LIMIT_TILES: 'По территории',
+    SUDDEN_DEATH_VP: 'Доп. ход по очкам',
+    SUDDEN_DEATH_TILES: 'Доп. ход по территории',
+    DRAW: 'Равные силы',
+  }[state.winReason];
+  return `${title}  ·  ${state.vp.A} : ${state.vp.B}  ·  ${reason}`;
 }
 
 // --- Status Banner Helper ---
@@ -637,20 +676,20 @@ function showStatusBanner(message, { isError = false, roomLinkCode = null } = {}
     const openBtn = document.createElement('button');
     openBtn.type = 'button';
     openBtn.className = 'btn btn-xs btn-primary';
-    openBtn.textContent = 'Open 2nd Tab';
+    openBtn.textContent = 'Открыть вторую вкладку';
     openBtn.onclick = () => window.open(url.toString(), '_blank');
 
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn btn-xs';
-    copyBtn.textContent = 'Copy Room URL';
+    copyBtn.textContent = 'Скопировать ссылку';
     copyBtn.onclick = async () => {
       try {
         await navigator.clipboard.writeText(url.toString());
-        copyBtn.textContent = 'Copied!';
-        setTimeout(() => (copyBtn.textContent = 'Copy Room URL'), 1200);
+        copyBtn.textContent = 'Скопировано';
+        setTimeout(() => (copyBtn.textContent = 'Скопировать ссылку'), 1200);
       } catch (_) {
-        prompt('Copy room URL:', url.toString());
+        prompt('Ссылка на комнату', url.toString());
       }
     };
 
@@ -676,12 +715,14 @@ function destroyCurrentTransport() {
 function showGameView() {
   el.startScreen.hidden = true;
   el.gameStage.hidden = false;
-  el.hudCenter.hidden = false;
+  el.hudCenter.hidden = true;
+  el.gameStage.classList.add('waiting');
   el.btnMenu.hidden = false;
 }
 
 function showStartScreen() {
   destroyCurrentTransport();
+  stage = null;
   gameState = null;
   selectedCells = [];
   isLockedIn = false;
@@ -691,6 +732,7 @@ function showStartScreen() {
   hideStatusBanner();
 
   el.startScreen.hidden = false;
+  el.btnApplyRestart.textContent = 'Готово';
   el.gameStage.hidden = true;
   el.hudCenter.hidden = true;
   el.btnMenu.hidden = true;
@@ -702,7 +744,8 @@ function showStartScreen() {
   }
 }
 
-function attachTransport(newTransport) {
+function attachTransport(newTransport, province = null) {
+  stage = province;
   destroyCurrentTransport();
   transport = newTransport;
   showGameView();
@@ -718,9 +761,24 @@ function attachTransport(newTransport) {
 
   transport.on('ready', (payload) => {
     hideStatusBanner();
+    el.gameStage.classList.remove('waiting');
+    el.hudCenter.hidden = false;
+    el.btnApplyRestart.textContent = 'Применить и начать бой заново';
+    clearTimeout(revealTimeoutId);
     gameState = payload.state;
+    armed = false;
+    lastSummary = '';
+    el.gameStage.classList.toggle(
+      'practice',
+      !!transport.lesson || (transport.mode === 'solo' && !!gameState.config.untimed),
+    );
     localPlayer = payload.localPlayer;
-    opponentLabel = payload.opponentLabel;
+    opponentLabel =
+      transport.mode === 'solo'
+        ? { easy: 'Новичок', tactical: 'Тактик', predictor: 'Стратег' }[transport.botLevel]
+        : 'Соперник';
+    if (transport.lesson) opponentLabel = 'Наставник';
+    if (stage !== null) opponentLabel = GENERALS[gameState.config.generalB].name;
     roomCode = payload.roomCode;
     selectedCells = [];
     isLockedIn = false;
@@ -730,17 +788,16 @@ function attachTransport(newTransport) {
     clearTurnLog();
 
     el.revealStrip.className = 'reveal-strip';
-    el.revealText.textContent = `Match started! You are Player ${localPlayer} (${localPlayer === 'A' ? 'Blue · Bottom' : 'Red · Top'}).`;
-
-    if (roomCode) {
-      showStatusBanner(`Room ${roomCode} · You are Player ${localPlayer} (${localPlayer === 'A' ? 'Blue' : 'Red'}) vs ${opponentLabel}`);
-    }
+    el.revealText.textContent = '';
+    if (roomCode) showStatusBanner(`Комната ${roomCode} · ${MAPS[gameState.config.map].name}`);
+    if (stage !== null) showStatusBanner(`Провинция ${stage + 1} · ${provinces[stage].name}`);
 
     renderHUD();
     renderBoardAndControls();
   });
 
   transport.on('turn_start', ({ deadlineMs }) => {
+    armed = false;
     isLockedIn = false;
     opponentLocked = false;
     isRevealing = false;
@@ -748,7 +805,11 @@ function attachTransport(newTransport) {
     selectedCells = [];
     if (gameState && gameState.phase !== 'FINISHED') {
       el.revealStrip.className = 'reveal-strip';
-      el.revealText.textContent = `Turn ${gameState.turn}: Paint 5 connected hexes anchored to your territory.`;
+      el.revealText.textContent = transport.lesson
+        ? lessons[gameState.turn - 1].text
+        : gameState.turn === 1
+          ? `Ваша база ${localPlayer === 'A' ? 'снизу' : 'сверху'} · Маяк +1 · Корона +2`
+          : lastSummary;
     }
     renderHUD();
     renderBoardAndControls();
@@ -778,7 +839,10 @@ function attachTransport(newTransport) {
     appendTurnLog(events);
 
     el.revealStrip.className = 'reveal-strip active-reveal';
-    el.revealText.textContent = formatRevealSummary(events);
+    armed = false;
+    if (nextState.winner) endBattle(nextState, localPlayer, stage, transport.lesson);
+    lastSummary = [formatRevealSummary(events), specialEvents(events)].filter(Boolean).join(' · ');
+    el.revealText.textContent = lastSummary;
     renderHUD();
     renderBoardAndControls();
 
@@ -788,7 +852,11 @@ function attachTransport(newTransport) {
       revealEvents = null;
       if (gameState && gameState.phase === 'FINISHED') {
         el.revealStrip.className = 'reveal-strip win-banner';
-        el.revealText.textContent = formatWinBanner(gameState);
+        el.revealText.textContent = transport.lesson
+          ? 'Обучение пройдено · Три фигуры дали +2 очка!'
+          : stage === provinces.length - 1 && gameState.winner === localPlayer
+            ? 'Все пять провинций завоёваны!'
+            : formatWinBanner(gameState);
       }
       renderHUD();
       renderBoardAndControls();
@@ -823,21 +891,27 @@ function renderSimMetrics(m, matchupLabel) {
     parent.appendChild(tr);
   };
 
-  addRow(summaryTable, [`${matchupLabel} (${m.matches} sims · ${m.elapsedMs}ms)`, 'Value'], true);
-  addRow(summaryTable, ['Winrate A vs B', `A ${m.winRateA.toFixed(1)}% / B ${m.winRateB.toFixed(1)}% (D ${m.drawRate.toFixed(1)}%)`]);
-  addRow(summaryTable, ['First/Side Skew (<5%)', { text: `${m.skew.toFixed(1)}%`, cls: skewClass }]);
-  addRow(summaryTable, ['Avg Match Length (6-9)', { text: `${m.avgTurns.toFixed(2)} turns`, cls: lenClass }]);
-  addRow(summaryTable, ['VP vs Base Breach', `VP ${m.victoryBreakdown.vpPct.toFixed(1)}% / Breach ${m.victoryBreakdown.breachPct.toFixed(1)}%`]);
+  addRow(summaryTable, [`${matchupLabel} (${m.matches} боёв · ${m.elapsedMs} мс)`, 'Итог'], true);
+  addRow(summaryTable, [
+    'Победы A / B',
+    `A ${m.winRateA.toFixed(1)}% / B ${m.winRateB.toFixed(1)}% (= ${m.drawRate.toFixed(1)}%)`,
+  ]);
+  addRow(summaryTable, ['Разница побед (<5%)', { text: `${m.skew.toFixed(1)}%`, cls: skewClass }]);
+  addRow(summaryTable, ['Средняя длина', { text: `${m.avgTurns.toFixed(2)} хода`, cls: lenClass }]);
+  addRow(summaryTable, [
+    'Очки / база',
+    `${m.victoryBreakdown.vpPct.toFixed(1)}% / ${m.victoryBreakdown.breachPct.toFixed(1)}%`,
+  ]);
 
   const clsTable = document.createElement('table');
   clsTable.className = 'metrics-table';
-  addRow(clsTable, ['Class', 'Usage (25-40%)', 'Winrate (45-55%)'], true);
+  addRow(clsTable, ['Фигура', 'Частота', 'Победы'], true);
   for (const cls of ['SPEAR', 'SHIELD', 'PINCER']) {
     const c = m.classes[cls];
     const uCls = c.usagePct >= 25 && c.usagePct <= 40 ? 'metric-good' : 'metric-warn';
     const wCls = c.winRatePct >= 45 && c.winRatePct <= 55 ? 'metric-good' : 'metric-warn';
     addRow(clsTable, [
-      cls,
+      CLASS_META[cls].ru,
       { text: `${c.usagePct.toFixed(1)}%`, cls: uCls },
       { text: `${c.winRatePct.toFixed(1)}%`, cls: wCls },
     ]);
@@ -846,7 +920,7 @@ function renderSimMetrics(m, matchupLabel) {
   const passNote = document.createElement('div');
   passNote.className = 'log-meta';
   const p = m.avgPassivesPerMatch;
-  passNote.textContent = `Avg/match: Pierce ${p.pierce.toFixed(1)} · FortifyT ${p.fortify.toFixed(1)} · Envelop ${p.envelop.toFixed(1)} · CutOff ${p.neutralized.toFixed(1)} · Craters ${p.craters.toFixed(1)}`;
+  passNote.textContent = `За бой · Прорыв ${p.pierce.toFixed(1)} · Укрепление ${p.fortify.toFixed(1)} · Охват ${p.envelop.toFixed(1)} · Изоляция ${p.neutralized.toFixed(1)} · Кратеры ${p.craters.toFixed(1)}`;
 
   el.simOutput.append(summaryTable, clsTable, passNote);
 }
@@ -856,7 +930,7 @@ async function handleRunSimulator() {
   simRunning = true;
   el.btnRunSim.disabled = true;
   el.simProgress.hidden = false;
-  el.simProgress.textContent = 'Running 0 / 200 hex matches...';
+  el.simProgress.textContent = 'Сыграно 0 / 200 боёв…';
 
   const [botA, botB] = el.simMatchup.value.split(':');
   const matchupLabel = el.simMatchup.options[el.simMatchup.selectedIndex].text;
@@ -870,7 +944,7 @@ async function handleRunSimulator() {
       config: cfg,
       chunkSize: 8,
       onProgress: (done, total) => {
-        el.simProgress.textContent = `Running ${done} / ${total} hex matches...`;
+        el.simProgress.textContent = `Сыграно ${done} / ${total} боёв…`;
       },
     });
     renderSimMetrics(metrics, matchupLabel);
@@ -882,24 +956,88 @@ async function handleRunSimulator() {
 }
 
 // --- Event Listeners ---
-function bindEvents() {
-  document.querySelectorAll('[data-bot]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectedBotLevel = btn.dataset.bot;
-      document.querySelectorAll('[data-bot]').forEach((b) => b.classList.toggle('active', b === btn));
-    });
-  });
+function drawExamples() {
+  const layouts = {
+    SPEAR: [
+      [0, 0],
+      [1, 0],
+      [2, 0],
+      [3, 0],
+      [4, 0],
+    ],
+    SHIELD: [
+      [1, 0],
+      [2, 0],
+      [0, 1],
+      [1, 1],
+      [2, 1],
+    ],
+    PINCER: [
+      [0, 0],
+      [0, 1],
+      [1, 1],
+      [2, 0],
+      [2, -1],
+    ],
+  };
+  for (const row of document.querySelectorAll('[data-shape]')) {
+    const svg = createSvgEl('svg', { viewBox: '-48 -30 96 60', 'aria-hidden': true });
+    const points = layouts[row.dataset.shape].map(([q, r]) => hexToPixel(q, r, 10));
+    const middle = (axis) => {
+      const values = points.map((p) => p[axis]);
+      return (Math.min(...values) + Math.max(...values)) / 2;
+    };
+    for (const { x, y } of points) {
+      svg.append(
+        createSvgEl('polygon', {
+          points: pointyHexPoints(9.3),
+          transform: `translate(${x - middle('x')},${y - middle('y')})`,
+        }),
+      );
+    }
+    row.prepend(svg);
+  }
+}
 
-  document.querySelectorAll('[data-net]').forEach((btn) => {
+function bindChoice(attribute, onChange) {
+  const buttons = document.querySelectorAll(`[data-${attribute}]`);
+  for (const btn of buttons) {
     btn.addEventListener('click', () => {
-      selectedNetMode = btn.dataset.net;
-      document.querySelectorAll('[data-net]').forEach((b) => b.classList.toggle('active', b === btn));
-      el.btnQuickMatch.hidden = selectedNetMode !== 'ws';
-      el.netModeHint.textContent =
-        selectedNetMode === 'broadcast'
-          ? 'Zero-server BroadcastChannel test via ?room=CODE'
-          : 'Authoritative Node.js server (run `node server.js`)';
+      for (const option of buttons) option.setAttribute('aria-pressed', String(option === btn));
+      onChange(btn.dataset[attribute]);
     });
+  }
+}
+
+function bindEvents() {
+  drawExamples();
+  bindModes((config, province) => attachTransport(new SoloAITransport(config), province));
+  byId('skill').onclick = () => {
+    if (!canEditSelection()) return;
+    armed = !armed;
+    renderBoardAndControls();
+  };
+  bindChoice('mode', (mode) => {
+    changeMode(mode);
+    document.getElementById('solo-options').hidden = mode !== 'solo';
+    document.getElementById('duo-options').hidden = mode !== 'duo';
+  });
+  bindChoice('bot', (level) => {
+    selectedBotLevel = level;
+  });
+  bindChoice('net', (mode) => {
+    selectedNetMode = mode;
+    el.btnQuickMatch.hidden = mode !== 'ws';
+    el.netModeHint.textContent =
+      mode === 'broadcast'
+        ? 'Игра в двух вкладках одного браузера.'
+        : 'Введите код или создайте комнату на сервере.';
+  });
+  el.inputRoomCode.addEventListener('input', () => {
+    el.btnRoomJoin.textContent = el.inputRoomCode.value.trim() ? 'Войти в комнату' : 'Создать комнату';
+  });
+  el.inputRoomCode.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') el.btnRoomJoin.click();
   });
 
   el.btnPlayAi.addEventListener('click', () => {
@@ -912,6 +1050,7 @@ function bindEvents() {
     if (selectedNetMode === 'broadcast') {
       const code = entered || generateRoomCode();
       el.inputRoomCode.value = code;
+      el.inputRoomCode.dispatchEvent(new Event('input'));
       const url = new URL(window.location.href);
       url.searchParams.set('room', code);
       window.history.replaceState({}, '', url.toString());
@@ -926,33 +1065,60 @@ function bindEvents() {
     attachTransport(new WebSocketTransport({ action: 'QUICK_MATCH', config: readDevConfig() }));
   });
 
-  el.btnOpenSim.addEventListener('click', () => {
-    el.devPanel.hidden = false;
-    el.btnToggleDev.setAttribute('aria-expanded', 'true');
-    el.simSection.open = true;
-    el.simSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    handleRunSimulator();
-  });
-
   el.btnMenu.addEventListener('click', showStartScreen);
-  const toggleDev = () => {
-    el.devPanel.hidden = !el.devPanel.hidden;
-    el.btnToggleDev.setAttribute('aria-expanded', String(!el.devPanel.hidden));
-  };
-  el.btnToggleDev.addEventListener('click', toggleDev);
-  el.btnCloseDev.addEventListener('click', toggleDev);
+  for (const button of document.querySelectorAll('[data-help]')) {
+    button.addEventListener('click', () => {
+      document.getElementById('goal').textContent = gameState?.config.vpToWin ?? readDevConfig().vpToWin;
+      byId('lesson').hidden = !!gameState;
+      const cfg = gameState?.config || readDevConfig();
+      byId('current-general').textContent = cfg.generals
+        ? ['A', 'B']
+            .map((side) => {
+              const g = GENERALS[cfg['general' + side]];
+              return (side === 'A' ? 'Синие' : 'Красные') + ' · ' + g.name + '. ' + g.detail;
+            })
+            .join(' ')
+        : 'Генералы отключены.';
+      el.rules.showModal();
+    });
+  }
+  for (const button of document.querySelectorAll('[data-settings]')) {
+    button.addEventListener('click', () => {
+      document.getElementById('log-section').hidden = !gameState;
+      el.simSection.hidden = Boolean(gameState && gameState.phase !== 'FINISHED');
+      el.devPanel.querySelector('details').hidden =
+        !!gameState && (stage !== null || !!transport.lesson || localPlayer === 'B');
+      if (el.devPanel.querySelector('details').hidden) byId('log-section').open = true;
+      el.devPanel.showModal();
+    });
+  }
+  for (const button of document.querySelectorAll('[data-close]')) {
+    button.addEventListener('click', () => button.closest('dialog').close());
+  }
+  for (const dialog of document.querySelectorAll('dialog')) {
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom)
+        dialog.close();
+    });
+  }
 
   el.btnClear.addEventListener('click', clearSelection);
   el.btnLockIn.addEventListener('click', lockInMove);
-  el.btnRematch.addEventListener('click', () => transport?.requestRematch(readDevConfig()));
+  el.btnRematch.addEventListener('click', () => transport?.requestRematch({}));
 
   el.btnApplyRestart.addEventListener('click', () => {
-    if (transport) transport.requestRematch(readDevConfig());
-    else attachTransport(new SoloAITransport({ botLevel: selectedBotLevel, config: readDevConfig() }));
+    const config = readDevConfig();
+    el.paramVp.value = config.vpToWin;
+    el.paramTimer.value = config.turnTimerSec;
+    el.devPanel.close();
+    if (gameState) transport.requestRematch({ ...config, generalB: gameState.config.generalB });
   });
   el.btnRunSim.addEventListener('click', handleRunSimulator);
 
   window.addEventListener('keydown', (ev) => {
+    if (document.querySelector('dialog[open]')) return;
     if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
     if (ev.key === 'Escape') {
       clearSelection();
@@ -974,5 +1140,6 @@ const autoRoom = initialParams.get('room');
 if (autoRoom) {
   const code = autoRoom.trim().toUpperCase();
   el.inputRoomCode.value = code;
+  el.inputRoomCode.dispatchEvent(new Event('input'));
   attachTransport(new BroadcastChannelTransport({ roomCode: code, config: readDevConfig() }));
 }

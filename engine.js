@@ -1,6 +1,7 @@
+import { newArt, canEvolve, finishArts, repair, reshape } from './arts.js';
 /**
  * engine.js — Pure deterministic WEGO core engine for Hexagonal Silhouette Wars.
- * Regular hexagon arena of radius R = 4 (61 hexes, rows r = -4..+4, pointy-top axial coords q, r).
+ * Regular hexagon arena of radius R = 5 (91 hexes, rows r = -5..+5, pointy-top axial coords q, r).
  * Zero DOM / browser / IO dependencies.
  * Every transition is pure: resolveTurn(state, moveA, moveB) -> { nextState, events }
  */
@@ -16,9 +17,9 @@ import {
   ALL_FIXED_PENTAHEXES,
 } from './classifier.js';
 
-export const BOARD_RADIUS = 4;
+export const BOARD_RADIUS = 5;
 
-// Precompute all 61 hexes of the R = 4 regular hexagon and O(1) coordinate <-> index lookup
+// Precompute all 91 hexes of the R = 5 regular hexagon and O(1) coordinate <-> index lookup
 const HEX_LIST = [];
 const KEY_TO_INDEX = new Map();
 
@@ -34,30 +35,79 @@ for (let r = -BOARD_RADIUS; r <= BOARD_RADIUS; r++) {
 }
 
 export const BOARD_HEXES = Object.freeze(HEX_LIST);
-export const BOARD_CELL_COUNT = HEX_LIST.length; // 61
+export const BOARD_CELL_COUNT = HEX_LIST.length; // 91
 
-// 100% symmetric Home Bases (exact horizontal center X = -1, 0, +1 on top r=-4 and bottom r=+4)
+// The two groups are related by a half turn.
 export const HOME_BASES = Object.freeze({
   A: Object.freeze([
-    { q: -3, r: 4 },
-    { q: -2, r: 4 },
-    { q: -1, r: 4 },
+    { q: -4, r: 5 },
+    { q: -3, r: 5 },
+    { q: -2, r: 5 },
+    { q: -1, r: 5 },
   ]),
   B: Object.freeze([
-    { q: 1, r: -4 },
-    { q: 2, r: -4 },
-    { q: 3, r: -4 },
+    { q: 1, r: -5 },
+    { q: 2, r: -5 },
+    { q: 3, r: -5 },
+    { q: 4, r: -5 },
   ]),
 });
 
-// 100% symmetric Control Points on midline r = 0 (EVERY point is at exact hex distance 4 from both Home Bases!)
+// Starting control points in the valley.
 export const CONTROL_POINTS = Object.freeze([
   { q: 0, r: 0, type: 'CROWN', vp: 2, label: '★+2' },
   { q: -3, r: 0, type: 'BEACON', vp: 1, label: '◆+1' },
   { q: 3, r: 0, type: 'BEACON', vp: 1, label: '◆+1' },
 ]);
 
+export const MAPS = {
+  blitz: { name: 'Blitz', points: CONTROL_POINTS.map((cp) => ({ ...cp, q: cp.q ? Math.sign(cp.q) * 2 : 0 })) },
+  valley: { name: 'Долина', detail: 'Открытый центр и два маяка на одной линии.', points: CONTROL_POINTS },
+  pass: {
+    name: 'Перевал',
+    detail: 'Горы прикрывают подступы к короне. Маяки смещены к флангам.',
+    points: CONTROL_POINTS.map((cp, i) => (i ? { ...cp, q: i === 1 ? -4 : 4, r: i === 1 ? 2 : -2 } : cp)),
+  },
+  river: {
+    name: 'Три моста',
+    detail: 'Реку можно пересечь только по трём мостам. Маяки стоят на разных берегах.',
+    points: CONTROL_POINTS.map((cp, i) => (i ? { ...cp, r: i === 1 ? -1 : 1 } : cp)),
+  },
+};
+
+export const GENERALS = {
+  akira: {
+    name: 'Акира',
+    skill: 'Штурм',
+    detail: 'Игнорирует броню и защиту бастионов в этом ходу. Не отменяет исход столкновения.',
+  },
+  tomoe: {
+    name: 'Томоэ',
+    skill: 'Оплот',
+    detail: 'Укрепляет все удержанные клетки фигуры и восстанавливает защиту своей базы.',
+  },
+  ren: {
+    name: 'Рэн',
+    skill: 'Дань',
+    detail: 'Даёт по дополнительному очку за каждую точку под вашим контролем в конце хода.',
+  },
+};
+
+function terrainAt(map, q, r) {
+  if (map === 'river' && !r) return [0, 3, -3].includes(q) ? 'bridge' : 'river';
+  if (map === 'pass' && ['-2,1', '2,-1', '-1,-1', '1,1', '2,2', '-2,-2', '3,-3', '-3,3'].includes(hexKey(q, r)))
+    return 'mountain';
+  return null;
+}
+
 export const DEFAULT_CONFIG = Object.freeze({
+  map: 'valley',
+  fog: false,
+  combos: true,
+  siege: true,
+  generals: true,
+  generalA: 'akira',
+  generalB: 'tomoe',
   turnTimerSec: 12,
   vpToWin: 12,
   maxTurns: 10,
@@ -86,16 +136,16 @@ export function getOpponent(player) {
   return player === 'A' ? 'B' : 'A';
 }
 
-export function getControlPoint(q, r) {
-  for (const cp of CONTROL_POINTS) {
+export function getControlPoint(q, r, map = 'valley') {
+  for (const cp of MAPS[map].points) {
     if (cp.q === q && cp.r === r) return cp;
   }
   return null;
 }
 
 export function getHomeBaseOwner(q, r) {
-  if (r === 4 && q >= -3 && q <= -1) return 'A';
-  if (r === -4 && q >= 1 && q <= 3) return 'B';
+  if (r === 5 && q >= -4 && q <= -1) return 'A';
+  if (r === -5 && q >= 1 && q <= 4) return 'B';
   return null;
 }
 
@@ -108,8 +158,6 @@ export function hexVisualX(q, r) {
 
 /**
  * Forward progress metric (100% symmetric between A and B).
- * A starts at r = +4 -> advances toward r = -4 (forward = 4 - r, range 0..8).
- * B starts at r = -4 -> advances toward r = +4 (forward = 4 + r, range 0..8).
  */
 export function forwardProgress(player, r) {
   return player === 'A' ? BOARD_RADIUS - r : BOARD_RADIUS + r;
@@ -138,17 +186,43 @@ export function createRng(seed = 1337) {
 }
 
 /**
- * Create fresh initial game state on the 61-hex board.
+ * Create fresh initial game state on the 91-hex board.
  */
 export function createInitialState(configOverrides = {}) {
   const config = { ...DEFAULT_CONFIG, ...configOverrides };
+  if (config.blitz)
+    Object.assign(config, {
+      map: 'blitz',
+      arts: false,
+      shifting: false,
+      fog: false,
+      combos: false,
+      generals: false,
+      siege: false,
+      homeBaseBastion: false,
+      enableSupplyCutoff: false,
+      turnTimerSec: 8,
+      maxTurns: 5,
+      suddenDeathTurn: 5,
+      vpToWin: 99,
+    });
+  if (!Object.hasOwn(MAPS, config.map)) config.map = 'valley';
+  for (const key of ['generalA', 'generalB']) {
+    if (!Object.hasOwn(GENERALS, config[key])) config[key] = DEFAULT_CONFIG[key];
+  }
   const cells = BOARD_HEXES.map(({ q, r, idx }) => {
-    const home = getHomeBaseOwner(q, r);
+    const home = config.blitz ? (r === 3 ? 'A' : r === -3 ? 'B' : null) : getHomeBaseOwner(q, r);
+    const outside = config.blitz && Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) > 3;
+    const terrain = outside ? 'outside' : terrainAt(config.map, q, r);
     return {
+      terrain,
+      ...(config.blitz ? { start: outside ? null : home } : {}),
+      blocked: terrain === 'outside' || terrain === 'mountain' || terrain === 'river',
+      point: getControlPoint(q, r, config.map),
       q,
       r,
       idx,
-      owner: home, // 'A' | 'B' | null
+      owner: outside ? null : home, // 'A' | 'B' | null
       fortified: false,
       bastion: Boolean(home && config.homeBaseBastion),
       crater: false,
@@ -160,10 +234,14 @@ export function createInitialState(configOverrides = {}) {
     turn: 1,
     phase: 'PLANNING', // 'PLANNING' | 'FINISHED'
     config,
-    cells, // flat 61-element array indexed by BOARD_HEXES / hexIndex(q, r)
+    cells, // flat 91-element array indexed by BOARD_HEXES / hexIndex(q, r)
     vp: { A: 0, B: 0 },
     lastMove: { A: null, B: null }, // { cells: [{q,r}], shapeClass, shapeName }
     history: [],
+    art: { A: newArt(), B: newArt() },
+    eclipse: false,
+    spent: { A: false, B: false },
+    chain: { A: [], B: [] },
     winner: null,
     winReason: null,
   };
@@ -189,6 +267,10 @@ export function cloneState(state) {
         : null,
     },
     history: state.history.slice(),
+    art: structuredClone(state.art),
+    eclipse: state.eclipse,
+    spent: { ...state.spent },
+    chain: { A: [...state.chain.A], B: [...state.chain.B] },
     winner: state.winner,
     winReason: state.winReason,
   };
@@ -224,7 +306,7 @@ export function satisfiesAnchorRule(boardCells, player, move) {
         if (nb && nb.owner === player) return true;
       }
     } else {
-      if (getHomeBaseOwner(c.q, c.r) === player) return true;
+      if ((cell.start || getHomeBaseOwner(c.q, c.r)) === player) return true;
     }
   }
   return false;
@@ -234,7 +316,7 @@ export function satisfiesAnchorRule(boardCells, player, move) {
  * Strict validation of a 5-hex move for `player` on `state`.
  */
 export function validateMove(state, player, move) {
-  if (!Array.isArray(move) || move.length !== 5) {
+  if (!Array.isArray(move) || (move.length !== 5 && !(move.length === 6 && state.config.arts))) {
     return { valid: false, reason: 'NEED_5_CELLS', message: 'Select exactly 5 hexes.' };
   }
   const seen = new Set();
@@ -247,6 +329,8 @@ export function validateMove(state, player, move) {
       return { valid: false, reason: 'DUPLICATE_CELL', message: 'Duplicate hex in selection.' };
     }
     seen.add(k);
+    if (getCell(state.cells, c.q, c.r).blocked)
+      return { valid: false, reason: 'BLOCKED', message: 'Непроходимая местность.' };
     if (getCell(state.cells, c.q, c.r).crater) {
       return { valid: false, reason: 'ON_CRATER', message: 'Cannot place on a CRATER.' };
     }
@@ -261,7 +345,12 @@ export function validateMove(state, player, move) {
       message: 'At least 1 hex must touch or overlap your territory.',
     };
   }
-  const cls = classifyPentahex(move);
+  if (
+    move.length === 6 &&
+    (!canEvolve(state, player, move) || !satisfiesAnchorRule(state.cells, player, move.slice(0, 5)))
+  )
+    return { valid: false, reason: 'EVOLUTION' };
+  const cls = classifyPentahex(move.slice(0, 5));
   return {
     valid: true,
     reason: null,
@@ -282,7 +371,7 @@ export function autoCompleteMove(state, player, partialCells = []) {
   for (const c of partialCells || []) {
     if (!c || !Number.isInteger(c.q) || !Number.isInteger(c.r)) continue;
     const cell = getCell(board, c.q, c.r);
-    if (!cell || cell.crater) continue;
+    if (!cell || cell.crater || cell.blocked) continue;
     const k = hexKey(c.q, c.r);
     if (seen.has(k)) continue;
     seen.add(k);
@@ -337,7 +426,7 @@ export function autoCompleteMove(state, player, partialCells = []) {
         return nb && nb.owner === player;
       });
     if (needAnchor && anchored) s += 100;
-    const cp = getControlPoint(q, r);
+    const cp = cell.point;
     if (cp) s += cp.vp * 10;
     if (cell.owner !== player) s += 4;
     s += forwardProgress(player, r) * 1.4;
@@ -351,7 +440,7 @@ export function autoCompleteMove(state, player, partialCells = []) {
     let bestScore = -Infinity;
     for (const h of BOARD_HEXES) {
       const cell = board[h.idx];
-      if (cell.crater) continue;
+      if (cell.crater || cell.blocked) continue;
       if (!satisfiesAnchorRule(board, player, [{ q: h.q, r: h.r }])) continue;
       const sc = scoreHex(h.q, h.r, false);
       if (sc > bestScore) {
@@ -375,7 +464,7 @@ export function autoCompleteMove(state, player, partialCells = []) {
           const nq = c.q + dq;
           const nr = c.r + dr;
           const cell = getCell(board, nq, nr);
-          if (!cell || cell.crater) continue;
+          if (!cell || cell.crater || cell.blocked) continue;
           const nk = hexKey(nq, nr);
           if (used.has(nk) || seenCand.has(nk)) continue;
           seenCand.add(nk);
@@ -461,8 +550,8 @@ export function findSpearPierceTarget(boardCells, player, moveCells) {
     const aBase = getHomeBaseOwner(a.q, a.r) === opp ? 1 : 0;
     const bBase = getHomeBaseOwner(b.q, b.r) === opp ? 1 : 0;
     if (bBase !== aBase) return bBase - aBase;
-    const aCp = getControlPoint(a.q, a.r)?.vp || 0;
-    const bCp = getControlPoint(b.q, b.r)?.vp || 0;
+    const aCp = getCell(boardCells, a.q, a.r)?.point?.vp || 0;
+    const bCp = getCell(boardCells, b.q, b.r)?.point?.vp || 0;
     if (bCp !== aCp) return bCp - aCp;
     const fpDiff = forwardProgress(player, b.r) - forwardProgress(player, a.r);
     if (fpDiff !== 0) return fpDiff;
@@ -503,7 +592,7 @@ export function findPincerEnvelopTargets(boardCells, player, moveCells) {
     const q = Number(qs);
     const r = Number(rs);
     const cell = getCell(boardCells, q, r);
-    if (!cell || cell.crater) continue;
+    if (!cell || cell.crater || cell.blocked) continue;
     if (cell.owner === player) continue;
     if (cell.owner !== null && cell.fortified) continue;
 
@@ -548,7 +637,12 @@ export function getPassivePreview(state, player, moveCells, shapeClass) {
       const cell = getCell(sim, c.q, c.r);
       if (!cell) continue;
       if (cell.owner === opp) enemyHits++;
-      if (state.config.homeBaseBastion && getHomeBaseOwner(c.q, c.r) === opp && cell.owner === opp && cell.bastion) {
+      if (
+        state.config.homeBaseBastion &&
+        getHomeBaseOwner(c.q, c.r) === opp &&
+        cell.owner === opp &&
+        cell.bastion
+      ) {
         cell.bastion = false;
         cell.fortified = false;
       } else {
@@ -569,7 +663,8 @@ export function getPassivePreview(state, player, moveCells, shapeClass) {
     }
     return {
       cells: [],
-      summary: enemyHits >= 2 ? 'Pierce active (no enemy at spear tip)' : 'Pierce: win clash or hit ≥2 enemy hexes',
+      summary:
+        enemyHits >= 2 ? 'Pierce active (no enemy at spear tip)' : 'Pierce: win clash or hit ≥2 enemy hexes',
     };
   }
 
@@ -640,7 +735,7 @@ export function computeSuppliedCells(boardCells, player) {
  * Pure deterministic turn resolution on the hexagonal board.
  * resolveTurn(state, moveA, moveB) -> { nextState, events }
  */
-export function resolveTurn(state, rawMoveA, rawMoveB) {
+export function resolveTurn(state, rawMoveA, rawMoveB, orders = {}) {
   if (state.phase === 'FINISHED') {
     return { nextState: cloneState(state), events: { alreadyFinished: true } };
   }
@@ -653,8 +748,8 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
   const moveA = autoA ? autoCompleteMove(state, 'A', rawMoveA) : rawMoveA.map((c) => ({ q: c.q, r: c.r }));
   const moveB = autoB ? autoCompleteMove(state, 'B', rawMoveB) : rawMoveB.map((c) => ({ q: c.q, r: c.r }));
 
-  const clsA = classifyPentahex(moveA);
-  const clsB = classifyPentahex(moveB);
+  const clsA = classifyPentahex(moveA.slice(0, 5));
+  const clsB = classifyPentahex(moveB.slice(0, 5));
   const classA = clsA.shapeClass;
   const classB = clsB.shapeClass;
 
@@ -718,6 +813,50 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
     winReason: null,
   };
 
+  events.art = { A: [], B: [] };
+  events.skills = { A: null, B: null };
+  events.combo = { A: 0, B: 0 };
+  events.siege = { A: [], B: [] };
+  events.tribute = { A: 0, B: 0 };
+  for (const side of ['A', 'B']) {
+    if (
+      config.generals &&
+      orders[side] === true &&
+      !state.spent[side] &&
+      (!config.arts || state.art[side].seals === 3)
+    ) {
+      events.skills[side] = config['general' + side];
+      nextState.spent[side] = true;
+    }
+    if (config.combos) {
+      const cls = events['class' + side];
+      const chain = nextState.chain[side];
+      // Retain the longest suffix without duplicates.
+      chain.splice(0, chain.indexOf(cls) + 1);
+      chain.push(cls);
+      if (chain.length === 3) {
+        events.combo[side] = config.arts ? 1 : 2;
+        chain.length = 0;
+      }
+    }
+  }
+
+  // A formation that arrives with two linked escorts can storm a bastion.
+  const storm = { A: new Set(), B: new Set() };
+  if (config.arts && config.siege) {
+    for (const p of ['A', 'B']) {
+      const supplied = computeSuppliedCells(preCells, p);
+      const m = events['move' + p];
+      if (!m.some((c) => supplied.has(hexKey(c.q, c.r)))) continue;
+      for (const h of HOME_BASES[getOpponent(p)]) {
+        if (
+          m.some((c) => c.q === h.q && c.r === h.r) &&
+          m.filter((c) => hexDistance(c, h) === 1 && !getHomeBaseOwner(c.q, c.r)).length >= 2
+        )
+          storm[p].add(hexIndex(h.q, h.r));
+      }
+    }
+  }
   const captureOrCrack = (q, r, newOwner) => {
     const idx = hexIndex(q, r);
     const cell = board[idx];
@@ -725,6 +864,8 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
     const opp = getOpponent(newOwner);
 
     if (
+      events.skills[newOwner] !== 'akira' &&
+      !storm[newOwner].has(idx) &&
       config.homeBaseBastion &&
       getHomeBaseOwner(q, r) === opp &&
       preCell.owner === opp &&
@@ -800,7 +941,10 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
       if (preCell.owner === opp) {
         events.enemyHits[player]++;
         const blockedByArmor =
-          config.fortifyBlocksNonSpear && preCell.fortified && shapeClass !== SHAPE_CLASSES.SPEAR;
+          events.skills[player] !== 'akira' &&
+          config.fortifyBlocksNonSpear &&
+          preCell.fortified &&
+          shapeClass !== SHAPE_CLASSES.SPEAR;
         if (blockedByArmor) {
           const cell = getCell(board, c.q, c.r);
           cell.owner = opp;
@@ -855,14 +999,14 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
       captureOrCrack(pierceTargetA.q, pierceTargetA.r, 'A');
       events.passives.pierce.A.push({ q: pierceTargetA.q, r: pierceTargetA.r, from: pierceTargetA.from });
       events.passives.fortify.B = events.passives.fortify.B.filter(
-        (f) => !(f.q === pierceTargetA.q && f.r === pierceTargetA.r)
+        (f) => !(f.q === pierceTargetA.q && f.r === pierceTargetA.r),
       );
     }
     if (pierceTargetB) {
       captureOrCrack(pierceTargetB.q, pierceTargetB.r, 'B');
       events.passives.pierce.B.push({ q: pierceTargetB.q, r: pierceTargetB.r, from: pierceTargetB.from });
       events.passives.fortify.A = events.passives.fortify.A.filter(
-        (f) => !(f.q === pierceTargetB.q && f.r === pierceTargetB.r)
+        (f) => !(f.q === pierceTargetB.q && f.r === pierceTargetB.r),
       );
     }
 
@@ -884,6 +1028,23 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
     }
   }
 
+  for (const side of ['A', 'B']) {
+    if (events.skills[side] !== 'tomoe') continue;
+    for (const pos of events['move' + side]) {
+      const cell = getCell(board, pos.q, pos.r);
+      if (cell.owner === side && !cell.fortified) {
+        cell.fortified = true;
+        events.passives.fortify[side].push(pos);
+      }
+    }
+    if (config.homeBaseBastion)
+      for (const base of HOME_BASES[side]) {
+        const cell = getCell(board, base.q, base.r);
+        if (cell.owner === side) cell.bastion = true;
+      }
+  }
+
+  if (config.arts) repair(state, nextState, events);
   // 5. Supply Cut-off (6-neighbor BFS from Home Base)
   if (config.enableSupplyCutoff) {
     for (const player of ['A', 'B']) {
@@ -911,7 +1072,23 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
   }
 
   // 6. Score VP & Victory checks
-  const cpOwners = CONTROL_POINTS.map((cp) => ({
+  // Siege cracks a protected bastion but never takes it on the same turn.
+  if (config.siege && config.homeBaseBastion)
+    for (const side of ['A', 'B']) {
+      const supplied = computeSuppliedCells(board, side);
+      for (const base of HOME_BASES[getOpponent(side)]) {
+        const cell = getCell(board, base.q, base.r);
+        if (!cell.bastion || cell.owner !== getOpponent(side)) continue;
+        const pressure = HEX_DIRS.filter(([dq, dr]) => supplied.has(hexKey(base.q + dq, base.r + dr)));
+        if (pressure.length >= 2) {
+          cell.bastion = false;
+          events.siege[side].push({ ...base });
+        }
+      }
+    }
+
+  if (config.arts) finishArts(state, nextState, events);
+  const cpOwners = MAPS[config.map].points.map((cp) => ({
     cp,
     owner: getCell(board, cp.q, cp.r).owner,
   }));
@@ -920,6 +1097,9 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
     if (owner === 'A' || owner === 'B') events.vpGained[owner] += cp.vp;
   }
   for (const player of ['A', 'B']) {
+    if (events.skills[player] === 'ren')
+      events.tribute[player] = cpOwners.filter((p) => p.owner === player).length;
+    events.vpGained[player] += events.combo[player] + events.tribute[player];
     if (cpOwners.every((entry) => entry.owner === player)) {
       events.domination[player] = true;
       events.vpGained[player] += 1;
@@ -1018,6 +1198,18 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
   events.winReason = winReason;
 
   nextState.history.push({
+    art: events.art,
+    broken: {
+      A: events.armorBroken.A.length + events.bastionCracked.A.length,
+      B: events.armorBroken.B.length + events.bastionCracked.B.length,
+    },
+    crown: getCell(board, 0, 0).owner,
+    moveA,
+    moveB,
+    skills: events.skills,
+    combo: events.combo,
+    siege: events.siege,
+    tribute: events.tribute,
     turn: state.turn,
     classA,
     classB,
@@ -1046,6 +1238,7 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
     nextState.winReason = winReason;
   } else {
     nextState.turn = state.turn + 1;
+    reshape(nextState);
     nextState.phase = 'PLANNING';
   }
 
@@ -1053,3 +1246,44 @@ export function resolveTurn(state, rawMoveA, rawMoveB) {
 }
 
 export { hexDistance };
+
+// Fog conceals ownership and orders outside a two-hex scouting radius.
+// Terrain, craters, bases, objectives and scores are public information.
+export function playerView(state, side) {
+  if ((!state.config.fog && !state.eclipse) || state.phase === 'FINISHED') return state;
+  const own = state.cells.filter((c) => c.owner === side);
+  const cells = state.cells.map((c) => {
+    if (c.blocked || c.crater || c.point || getHomeBaseOwner(c.q, c.r) || own.some((a) => hexDistance(a, c) <= 2))
+      return c;
+    return { ...c, hidden: true, owner: null, fortified: false, isolatedTurns: 0 };
+  });
+  const opp = getOpponent(side);
+  const lastMove = { ...state.lastMove };
+  if (lastMove[opp])
+    lastMove[opp] = {
+      ...lastMove[opp],
+      cells: lastMove[opp].cells.filter((c) => !getCell(cells, c.q, c.r).hidden),
+    };
+  const history = state.history.map(({ moveA, moveB, ...summary }) => summary);
+  return { ...state, cells, lastMove, history };
+}
+
+export function turnView(state, events, side) {
+  const nextState = playerView(state, side);
+  if (nextState === state) return { nextState, events };
+  const visible = (c) => !getCell(nextState.cells, c.q, c.r).hidden;
+  const masked = structuredClone(events);
+  masked['move' + getOpponent(side)] = masked['move' + getOpponent(side)].filter(visible);
+  for (const group of [
+    masked.armorBroken,
+    masked.passives.pierce,
+    masked.passives.envelop,
+    masked.passives.fortify,
+    masked.supply.isolated,
+    masked.supply.neutralized,
+  ]) {
+    for (const p of ['A', 'B']) group[p] = group[p].filter(visible).map(({ q, r }) => ({ q, r }));
+  }
+  masked.passives.contestedEnvelop = masked.passives.contestedEnvelop.filter(visible);
+  return { nextState, events: masked };
+}

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SHAPE UP · Три клана</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="trio.css" />
+  </head>
+  <body>
+    <section id="lobby" class="start-screen">
+      <div class="menu">
+        <a href="./index.html">← Главное меню</a>
+        <h1>SHAPE <em>UP</em></h1>
+        <div class="subtitle">Три клана</div>
+        <p>Повторите силуэт хода, захватите его целиком и получите два дополнительных очка.</p>
+        <button class="brush" id="local">Втроём на одном устройстве</button>
+        <button id="bots">Против двух ботов</button>
+        <div class="join">
+          <input id="code" maxlength="4" placeholder="Код" aria-label="Код комнаты" /><button
+            class="brush"
+            id="online"
+          >
+            Создать комнату
+          </button>
+        </div>
+        <p id="note">Для игры по сети создайте комнату или введите код друга.</p>
+        <button class="audio"></button><button id="help">Как играть</button>
+      </div>
+    </section>
+    <section id="match" hidden>
+      <div class="bar">
+        <a href="./trio.html">← Выйти</a><strong id="turn"></strong><button id="rules">Правила</button>
+      </div>
+      <div class="scores"></div>
+      <div class="arena">
+        <aside>
+          <h2>SHAPE <em>UP</em></h2>
+          <svg id="pattern" viewBox="-145 -95 290 190"></svg>
+          <strong id="name"></strong>
+          <p>Удержите всю фигуру<br />после боя за +2 очка</p>
+          <button id="hint">Показать вариант</button>
+        </aside>
+        <svg id="board" viewBox="-312 -280 624 560" aria-label="Поле трёх кланов">
+          <defs>
+            <linearGradient id="neutral" x2="0" y2="1">
+              <stop stop-color="#fff8e4" />
+              <stop offset="1" stop-color="#e9d2a9" />
+            </linearGradient>
+            <linearGradient id="gold" x2="0" y2="1">
+              <stop stop-color="#ffeba7" />
+              <stop offset="1" stop-color="#d89f44" />
+            </linearGradient>
+          </defs>
+        </svg>
+        <div id="summary"></div>
+      </div>
+      <div id="actions">
+        <strong id="message" aria-live="polite"></strong><button id="reset">Сбросить</button
+        ><button class="brush" id="submit">Подтвердить</button>
+      </div>
+    </section>
+    <dialog id="guide">
+      <div class="dialog-heading">
+        <h2>Три клана</h2>
+        <button onclick="this.closest('dialog').close()">×</button>
+      </div>
+      <p>
+        Соберите пять связанных клеток, касаясь своей территории. Нажмите повторно, чтобы убрать клетку. Все три
+        фигуры раскрываются одновременно.
+      </p>
+      <p>
+        <b>SHAPE UP.</b> Каждый ход меняется общий образец. Его можно поворачивать и отражать. Повторите его и
+        удержите все пять клеток после столкновения, чтобы получить +2 очка. Можно сыграть и другую фигуру.
+      </p>
+      <p>
+        <b>Столкновения.</b> Копьё бьёт щит, щит бьёт клещи, клещи бьют копьё. При совпадении классов побеждает
+        игрок с большим числом своих соседей до хода. При равенстве или встрече всех трёх классов образуется кратер
+        на следующий ход.
+      </p>
+      <p>
+        Каждый ход корона даёт +2, три маяка — по +1. Четыре клетки базы каждого клана неприкосновенны. В этом
+        режиме нет генералов, осады и пассивных эффектов дуэли.
+      </p>
+      <p>
+        Цель — 15 очков за 10 ходов. При достижении цели или в конце десятого хода сравниваются очки, затем размер
+        территории. При равенстве победа общая.
+      </p>
+      <p>
+        На одном устройстве передавайте ход за закрытым экраном. В сетевой комнате есть 30 секунд на ход, затем за
+        не успевших сыграет бот. Таймер не останавливается при чтении правил.
+      </p>
+    </dialog>
+    <script type="module" src="trio-ui.js"></script>
+  </body>
+</html>

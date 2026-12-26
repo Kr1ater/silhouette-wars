@@ -1,0 +1,264 @@
+a {
+  color: inherit;
+  text-decoration: none;
+  font-weight: 600;
+}
+a:hover,
+em {
+  color: var(--red);
+}
+em {
+  font-style: normal;
+}
+h1,
+h2 {
+  font:
+    clamp(42px, 5vw, 94px)/1 Protest,
+    sans-serif;
+}
+h1 {
+  margin: 0.6em 0 0.25em;
+}
+h2 {
+  font-size: clamp(27px, 3vw, 54px);
+}
+.menu p {
+  margin: 1em 0;
+  line-height: 1.45;
+}
+#bots {
+  margin: 0.65em 0;
+}
+.join {
+  border-top: 1px solid var(--rule);
+  padding-top: 1.4em;
+}
+#note {
+  font-size: 0.87em;
+}
+#match {
+  height: 100dvh;
+  min-height: 500px;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  background: url(assets/field.png) center/100% 100%;
+}
+.bar,
+.scores,
+#actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 4vw;
+  gap: 12px;
+}
+.bar {
+  border-bottom: 1px solid var(--rule);
+}
+.scores {
+  justify-content: center;
+  gap: 3vw;
+  padding: 12px;
+}
+.scores span {
+  font-weight: 650;
+  border-bottom: 3px solid transparent;
+  padding: 5px;
+}
+.A {
+  color: #184663;
+  --team: #184663;
+}
+.B {
+  color: #a12718;
+  --team: #a12718;
+}
+.C {
+  color: #176147;
+  --team: #176147;
+}
+.scores .active {
+  border-color: currentColor;
+}
+.arena {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr min(58vw, 80dvh) 1fr;
+  text-align: center;
+  align-items: center;
+  grid-template-rows: 100%;
+}
+aside,
+#summary {
+  align-self: start;
+  margin: 5vh auto 0;
+  width: 90%;
+  max-width: 275px;
+  background: #fff0d6df;
+  padding: 1em;
+  border-block: 1px solid var(--rule);
+}
+#summary {
+  line-height: 1.65;
+}
+#board {
+  height: 100%;
+  width: 100%;
+  touch-action: none;
+  user-select: none;
+}
+#pattern {
+  display: block;
+  width: 100%;
+  height: clamp(65px, 15vh, 145px);
+  fill: var(--team);
+  margin: 0.6em 0;
+}
+#name {
+  color: var(--team);
+}
+aside p {
+  font-size: 0.9em;
+  margin: 0.6em auto;
+  color: var(--dim);
+}
+#hint {
+  color: var(--red);
+  font-size: 0.9em;
+}
+#board .hex-cell {
+  --face: url(#neutral);
+}
+#board .objective {
+  --face: url(#gold);
+}
+#board .held {
+  --face: var(--team);
+  --rim: var(--team);
+  color: white;
+}
+#board .crater {
+  --face: #554838;
+}
+#board .hex-text {
+  font-size: 18px;
+}
+#board .draft {
+  --face: var(--mine);
+  color: white;
+}
+#board .draft .hex-inner {
+  stroke: white;
+  stroke-width: 3;
+}
+#board .recent .hex-inner {
+  stroke: #ffe09f;
+  stroke-dasharray: 3 3;
+}
+#board .example .hex-inner {
+  stroke: #e79a12;
+  stroke-width: 4;
+}
+#board .base .hex-text {
+  font-size: 25px;
+}
+#actions {
+  background: #fff0d6ed;
+  justify-content: center;
+  min-height: 78px;
+}
+#actions .brush {
+  width: 205px;
+}
+#message {
+  font-weight: 550;
+}
+#match.cover .arena,
+#match.cover .scores {
+  visibility: hidden;
+}
+#match.cover #actions {
+  grid-row: 3;
+  align-self: center;
+  flex-direction: column;
+  padding: 2em;
+}
+@media (max-width: 850px), (orientation: portrait) {
+  #match {
+    font-size: 13px;
+    min-height: 540px;
+    background-size: auto 100%;
+  }
+  .arena {
+    grid-template-columns: 100%;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  aside,
+  #summary {
+    margin: 0 auto;
+    width: 96%;
+    max-width: none;
+    padding: 0.25em;
+  }
+  aside {
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+  }
+  aside p {
+    display: none;
+  }
+  #pattern {
+    width: 25%;
+    height: 64px;
+    margin: 0;
+  }
+  #hint {
+    width: 25%;
+    padding: 0.4em;
+  }
+  h2 {
+    font-size: 22px;
+    width: 21%;
+  }
+  .scores {
+    gap: 4px;
+    padding: 0.3em;
+    justify-content: space-around;
+  }
+  .scores span {
+    padding: 3px;
+    text-align: center;
+  }
+  #summary {
+    line-height: 1.25;
+  }
+  #actions {
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: 94px;
+  }
+  #message {
+    width: 100%;
+    text-align: center;
+  }
+  #actions .brush {
+    width: 58%;
+  }
+  .bar {
+    padding: 4px 2vw;
+  }
+  #turn {
+    text-align: center;
+  }
+}
+@media (max-height: 610px) and (min-width: 851px) {
+  aside,
+  #summary {
+    margin-top: 0;
+    font-size: 13px;
+  }
+  aside p {
+    display: none;
+  }
+}
