@@ -95,7 +95,7 @@ const files = readdirSync('.').filter(
   (n) =>
     statSync(n).isFile() &&
     (/\.(?:html|css|js|mjs|md|cmd|yaml|json)$/.test(n) || n === '.gitignore') &&
-    n !== 'ui.js',
+    n !== 'ui.js' && !n.startsWith('.env'),
 );
 const press = readdirSync('press').map((n) => 'press/' + n);
 pack('Silhouette-Wars-source.zip', [...files, ...client.filter((n) => n.startsWith('assets/')), ...press]);

@@ -11,6 +11,7 @@
     "start": "node server.js",
     "test": "node test.mjs && node trio.test.mjs && node arts.test.mjs && node legends.test.mjs && node network.test.mjs",
     "balance": "node balance.mjs",
-    "build": "node release.mjs"
+    "build": "node release.mjs",
+    "check": "npm test && npm run build && node check-build.mjs"
   }
 }
